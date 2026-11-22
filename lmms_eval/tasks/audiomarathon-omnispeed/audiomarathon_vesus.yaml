@@ -1,0 +1,16 @@
+# HF repository: https://huggingface.co/datasets/EIT-NLP/Audiomarathon
+task: audiomarathon-omnispeed_vesus
+dataset_kwargs:
+  # Edit this directory to locate both the manifest and its audio files.
+  data_dir: &data_dir /home/hk-project-p0022189/tum_yvc3016/haowu/datasets/lmms_lab_dataset/AudioMarathon
+  data_files:
+    test: manifests/vesus.jsonl
+lmms_eval_specific_kwargs:
+  data_dir: *data_dir
+generation_kwargs:
+  max_new_tokens: 10
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+include: _default_mcq_yaml
