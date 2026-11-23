@@ -1,6 +1,6 @@
 # lmms-eval for OmniSpeed
 
-This branch provides the evaluation adapters used by [OmniSpeed](https://github.com/HarrisonWu42/OmniSpeed).
+This branch provides the evaluation adapters used by [OmniSpeed](https://github.com/EIT-NLP/OmniSpeed).
 It is based on upstream **lmms-eval v0.7.2**. The `wh/omnispeed` branch contains
 the OmniSpeed adaptations; for reproducible runs, use the exact submodule commit
 pinned by your OmniSpeed checkout.
@@ -30,15 +30,16 @@ Check each guide for the required data layout and data availability.
 
 Install from the **OmniSpeed repository root**, using its pinned submodule commits
 and dependency versions. The supported installation profile is Linux x86_64 with
-Conda available:
+Conda available. Follow the [OmniSpeed installation guide](https://github.com/EIT-NLP/OmniSpeed/blob/main/docs/guides/installation.md)
+for the full environment requirements:
 
 ```bash
 git submodule update --init --recursive
-bash scripts/setup/install.sh OmniSpeed-v010
-conda activate OmniSpeed-v010
+bash scripts/setup/install.sh OmniSpeed
+conda activate OmniSpeed
 ```
 
-`OmniSpeed-v010` is the environment name passed to the installer. The installer
+`OmniSpeed` is the environment name passed to the installer. The installer
 also installs this fork from `third_party/frameworks/lmms-eval`. Installing the
 upstream PyPI package with `pip install lmms-eval` does not provide these
 OmniSpeed adaptations. Use the main OmniSpeed repository's evaluation examples
