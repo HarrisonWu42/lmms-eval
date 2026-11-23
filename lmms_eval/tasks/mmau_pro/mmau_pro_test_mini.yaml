@@ -1,0 +1,10 @@
+task: "mmau_pro_test_mini"
+dataset_path: ${OMNISPEED_DATA_ROOT}/MMAU-PRO-mini
+test_split: test_mini.parquet
+
+metric_list:
+  - metric: mmau_pro_comprehensive
+    aggregation: !function lmms_eval.tasks.mmau_pro.utils.mmau_pro_aggregate_results
+    higher_is_better: true
+
+include: _default_template_yaml

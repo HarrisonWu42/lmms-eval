@@ -1,0 +1,31 @@
+# HF repository: https://huggingface.co/datasets/EIT-NLP/MMSU
+dataset_path: json
+dataset_kwargs:
+  # Edit this directory; JSONL, data/ and _audio_cache/ all use it.
+  data_dir: ${OMNISPEED_DATA_ROOT}/mmsu
+  data_files:
+    # test: https://huggingface.co/datasets/EIT-NLP/MMSU/resolve/main/MMSU.jsonl
+    test: MMSU.jsonl
+task: mmsu_omnispeed
+test_split: test
+output_type: generate_until
+process_docs: !function utils.mmsu_omnispeed_process_docs
+doc_to_visual: !function utils.mmsu_omnispeed_doc_to_audio
+doc_to_text: !function utils.mmsu_omnispeed_doc_to_text
+doc_to_target: !function utils.mmsu_omnispeed_doc_to_target
+generation_kwargs:
+  until: ["\n\n"]
+  max_new_tokens: 256
+  do_sample: false
+  temperature: 0.0
+process_results: !function utils.mmsu_omnispeed_process_results
+metric_list:
+  - metric: accuracy
+    aggregation: !function utils.mmsu_omnispeed_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: ""
+metadata:
+  version: 1.0

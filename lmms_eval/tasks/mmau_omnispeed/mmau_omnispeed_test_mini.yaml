@@ -1,0 +1,28 @@
+# HF repository: https://huggingface.co/datasets/EIT-NLP/MMAU
+task: mmau_omnispeed_test_mini
+dataset_path: parquet
+dataset_kwargs:
+  # Edit this directory; the audio_root below reuses the same YAML anchor.
+  data_dir: &data_dir ${OMNISPEED_DATA_ROOT}/mmau_omnispeed/test-mini
+  data_files:
+    # Prepare from mmau-test-mini.json with prepare_test_mini.py before evaluation.
+    test: mmau-test-mini.parquet
+test_split: test
+process_docs: !function utils.mmau_omnispeed_process_docs
+metric_list:
+  - metric: mmau_omnispeed_accuracy
+    aggregation: !function utils.mmau_omnispeed_aggregate_results
+    higher_is_better: true
+  - metric: mmau_omnispeed_official_raw_accuracy
+    aggregation: !function utils.mmau_omnispeed_aggregate_results
+    higher_is_better: true
+  - metric: mmau_omnispeed_submission_accuracy
+    aggregation: !function utils.mmau_omnispeed_aggregate_results
+    higher_is_better: true
+  - metric: mmau_omnispeed_submission
+    aggregation: !function utils.mmau_omnispeed_aggregate_submission
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    audio_root: *data_dir
+include: _default_template_yaml

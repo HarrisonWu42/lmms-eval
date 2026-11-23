@@ -1,0 +1,36 @@
+# HF repository: https://huggingface.co/datasets/EIT-NLP/MMAR
+dataset_path: json
+dataset_kwargs:
+  # Edit this directory; JSONL, data/ and _audio_cache/ all use it.
+  data_dir: ${OMNISPEED_DATA_ROOT}/mmar
+  data_files:
+    # test: https://huggingface.co/datasets/EIT-NLP/MMAR/resolve/main/MMAR.jsonl
+    test: MMAR.jsonl
+task: mmar_omnispeed
+test_split: test
+output_type: generate_until
+process_docs: !function utils.mmar_omnispeed_process_docs
+doc_to_visual: !function utils.mmar_omnispeed_doc_to_audio
+doc_to_text: !function utils.mmar_omnispeed_doc_to_text
+doc_to_target: !function utils.mmar_omnispeed_doc_to_target
+generation_kwargs:
+  until: ["\n\n"]
+  max_new_tokens: 128
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.mmar_omnispeed_process_results
+metric_list:
+  - metric: mmar_accuracy
+    aggregation: !function utils.mmar_omnispeed_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: "The best answer is:"
+  qwen2_audio:
+    pre_prompt: ""
+    post_prompt: " <|en|>"
+metadata:
+  version: 2.0

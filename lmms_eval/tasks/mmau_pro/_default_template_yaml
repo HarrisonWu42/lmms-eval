@@ -1,0 +1,55 @@
+
+dataset_path: ${OMNISPEED_DATA_ROOT}/MMAU-Pro
+dataset_kwargs:
+  token: true
+
+doc_to_target: answer
+doc_to_visual: !function lmms_eval.tasks.mmau_pro.utils.mmau_pro_doc_to_audio
+doc_to_text: !function lmms_eval.tasks.mmau_pro.utils.mmau_pro_doc_to_text
+doc_to_choice: !function lmms_eval.tasks.mmau_pro.utils.mmau_pro_doc_to_choice
+
+generation_kwargs:
+  max_new_tokens: 512
+  do_sample: false
+  until: []
+
+lmms_eval_specific_kwargs:
+  default:
+    # Audio paths use the effective top-level dataset_path, including Mini overrides.
+
+    # MMAU-compatible audio cache, used only if the dataset exposes an HF
+    # Audio dict instead of MMAU-Pro's persistent audio_path list.
+    audio_cache_subdir: _audio_cache
+
+    pre_prompt: ""
+    post_prompt: ""
+    open_post_prompt: "\nAnswer the question directly."
+    instruction_post_prompt: ""
+
+    # Official MMAU-Pro evaluator models. They run locally through Transformers;
+    # no API endpoint or inference port is used.
+    judge_max_new_tokens: 512
+    judge_temperature: 0.1
+    # Match the official Qwen judge's torch.bfloat16 loading independently of
+    # the NV-Embed evaluator dtype below.
+    judge_dtype: bfloat16
+
+    # Generated answers are saved before evaluator loading, and lmms-eval's
+    # Qwen2.5-Omni cleanup is confirmed. The two evaluators then run on GPU in
+    # separate processes, one at a time; process exit releases each model.
+    evaluator_device: cuda
+    # Preserve NV-Embed's checkpoint dtype; the official script does not force
+    # the Qwen judge's torch.bfloat16 setting onto NV-Embed.
+    evaluator_dtype: auto
+    # Optional Transformers device map used only by NV-Embed. The dedicated
+    # multi-GPU stage sets this to balanced while keeping Qwen Judge workers
+    # data-parallel and single-GPU.
+    nvembed_device_map: null
+
+    # Both evaluator checkpoints are already available locally on LMU.
+    evaluator_local_files_only: true
+
+process_results: !function lmms_eval.tasks.mmau_pro.utils.mmau_pro_process_results
+
+metadata:
+  version: 0.0

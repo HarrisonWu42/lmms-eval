@@ -1,0 +1,4 @@
+group: mmau_omnispeed
+task:
+  - mmau_omnispeed_test_mini
+  - mmau_omnispeed_test

@@ -1,0 +1,23 @@
+# HF repository: https://huggingface.co/datasets/EIT-NLP/Audiomarathon
+group: audiomarathon_omnispeed
+task:
+  - audiomarathon_omnispeed_librispeech_long
+  - audiomarathon_omnispeed_race_audio
+  - audiomarathon_omnispeed_had
+  - audiomarathon_omnispeed_gtzan
+  - audiomarathon_omnispeed_tau
+  - audiomarathon_omnispeed_vesus
+  - audiomarathon_omnispeed_slue
+  - audiomarathon_omnispeed_desed
+  - audiomarathon_omnispeed_voxceleb_gender
+  - audiomarathon_omnispeed_voxceleb_age
+aggregate_metric_list:
+  - metric: audiomarathon_acc
+    aggregation: mean
+    weight_by_size: true
+  - metric: audiomarathon_score
+    aggregation: mean
+    weight_by_size: true
+metadata:
+  version: 2.0
+  scoring: sample_weighted_accuracy

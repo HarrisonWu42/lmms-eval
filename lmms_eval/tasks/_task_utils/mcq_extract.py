@@ -156,3 +156,8 @@ def extract_mcq_answer(response: str, choices: Optional[List[str]] = None) -> st
         reverse=True,
     )
     return candidates[0][0]
+
+
+# Preserve the existing extractor for other tasks; expose the pinned upstream
+# MMAU final-answer parser without changing their historical behavior.
+from .mmau_upstream_mcq_extract import extract_final_mcq_answer

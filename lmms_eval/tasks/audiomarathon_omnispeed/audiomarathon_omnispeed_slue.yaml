@@ -1,0 +1,10 @@
+# HF repository: https://huggingface.co/datasets/EIT-NLP/Audiomarathon
+task: audiomarathon_omnispeed_slue
+dataset_kwargs:
+  # Edit this directory to locate both the manifest and its audio files.
+  data_dir: &data_dir ${OMNISPEED_DATA_ROOT}/AudioMarathon
+  data_files:
+    test: manifests/slue.jsonl
+lmms_eval_specific_kwargs:
+  data_dir: *data_dir
+include: _default_mcq_yaml
