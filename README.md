@@ -1,22 +1,84 @@
-> **OmniSpeed development fork.** This checkout extends lmms-eval 0.7.2 for
-> [OmniSpeed](https://github.com/HarrisonWu42/OmniSpeed). Use the commit pinned by
-> OmniSpeed's submodule; the upstream PyPI package does not contain these changes.
-> Upstream authorship, license and documentation are retained below.
->
-> Custom audio tasks: [MMAU](lmms_eval/tasks/mmau_omnispeed/README.md),
-> [MMAU-Pro](lmms_eval/tasks/mmau_pro/README.md),
-> [MMAR](lmms_eval/tasks/mmar_omnispeed/README.md),
-> [MMSU](lmms_eval/tasks/mmsu_omnispeed/README.md), and
-> [AudioMarathon](lmms_eval/tasks/audiomarathon_omnispeed/README.md).
-> Other fork changes include dataset adapters, lazy judge initialization, and
-> platform integration. OmniSpeed protocols are distinguished from upstream
-> benchmark protocols in the task documentation; their scores are not interchangeable.
->
-> Install through OmniSpeed's `scripts/setup/install.sh` for its pinned environment.
-> This development checkout still contains machine-specific dataset/model defaults;
-> configure your local paths before running. An upstream `pip install lmms-eval`
-> is not a replacement for this submodule. AudioMarathon's data publication status
-> and required local layout are documented in its task README.
+# lmms-eval for OmniSpeed
+
+This branch provides the evaluation adapters used by [OmniSpeed](https://github.com/HarrisonWu42/OmniSpeed).
+It is based on upstream **lmms-eval v0.7.2**. The `wh/omnispeed` branch contains
+the OmniSpeed adaptations; for reproducible runs, use the exact submodule commit
+pinned by your OmniSpeed checkout.
+
+## What this fork adds
+
+- Audio evaluation tasks with explicit local dataset configuration and documented
+  prompts and scoring protocols.
+- Image and video dataset adapters, including HallusionBench offline scoring and
+  lazy initialization of the MMMU judge.
+- Dataset path expansion through environment variables, Qwen2.5-Omni model
+  adapters, and evaluation integration with OmniSpeed.
+
+| Audio benchmark | Task or task group | Configuration and protocol |
+| --- | --- | --- |
+| MMAU | `mmau_omnispeed`, `mmau_omnispeed_test`, `mmau_omnispeed_test_mini` | [Task guide](lmms_eval/tasks/mmau_omnispeed/README.md) |
+| MMAU-Pro | `mmau_pro`, `mmau_pro_test_mini` | [Task guide](lmms_eval/tasks/mmau_pro/README.md) |
+| MMAR | `mmar_omnispeed` | [Task guide](lmms_eval/tasks/mmar_omnispeed/README.md) |
+| MMSU | `mmsu_omnispeed` | [Task guide](lmms_eval/tasks/mmsu_omnispeed/README.md) |
+| AudioMarathon | `audiomarathon_omnispeed` | [Task guide](lmms_eval/tasks/audiomarathon_omnispeed/README.md) |
+
+The task guides describe protocol differences from the upstream benchmarks.
+Scores from different protocols or dataset versions are not interchangeable.
+Check each guide for the required data layout and data availability.
+
+## Use with OmniSpeed
+
+Install from the **OmniSpeed repository root**, using its pinned submodule commits
+and dependency versions. The supported installation profile is Linux x86_64 with
+Conda available:
+
+```bash
+git submodule update --init --recursive
+bash scripts/setup/install.sh OmniSpeed-v010
+conda activate OmniSpeed-v010
+```
+
+`OmniSpeed-v010` is the environment name passed to the installer. The installer
+also installs this fork from `third_party/frameworks/lmms-eval`. Installing the
+upstream PyPI package with `pip install lmms-eval` does not provide these
+OmniSpeed adaptations. Use the main OmniSpeed repository's evaluation examples
+with the task names above.
+
+## Configure local data and judge models
+
+For the OmniSpeed audio tasks, set the parent directory containing your datasets:
+
+```bash
+export OMNISPEED_DATA_ROOT=/absolute/path/to/datasets
+```
+
+Task configurations expand `${OMNISPEED_DATA_ROOT}` into the dataset directories
+documented in the task guides. Listing tasks does not require this variable;
+loading tasks that use it does. This setting configures data locations without
+changing prompts, generation parameters, or scoring rules.
+
+MMAU-Pro also requires existing local judge checkpoints:
+
+```bash
+export MMAU_PRO_QWEN_JUDGE_MODEL=/absolute/path/to/Qwen2.5-7B-Instruct
+export MMAU_PRO_NVEMBED_MODEL=/absolute/path/to/NV-Embed-v2
+export MMAU_PRO_EVALUATOR_LOCAL_FILES_ONLY=true
+```
+
+With local-only loading enabled, missing judge checkpoints cause an error rather
+than an automatic download. See the [MMAU-Pro guide](lmms_eval/tasks/mmau_pro/README.md)
+for model requirements and licensing, and the [AudioMarathon guide](lmms_eval/tasks/audiomarathon_omnispeed/README.md)
+for dataset availability and manifest requirements.
+
+## Upstream documentation
+
+The original README is retained below, including upstream authorship,
+acknowledgements, and citations. The upstream [license](LICENSE) is retained.
+The badges, release notes, repository links, and installation examples below
+describe upstream lmms-eval. For OmniSpeed's environment and task configuration,
+follow the instructions above.
+
+---
 
 <p align="center" width="70%">
 <img src="https://i.postimg.cc/KvkLzbF9/WX20241212-014400-2x.png">
