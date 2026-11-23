@@ -23,7 +23,13 @@ replace_prompt = " Please answer yes or no."
 
 
 def mmstar_doc_to_visual(doc):
-    return [doc["image"].convert("RGB")]
+    image = doc["image"]
+    if isinstance(image, (bytes, bytearray, memoryview)):
+        with Image.open(io.BytesIO(bytes(image))) as decoded:
+            image = decoded.convert("RGB")
+    else:
+        image = image.convert("RGB")
+    return [image]
 
 
 def mmstar_oc_doc_to_visual(doc):
@@ -103,7 +109,8 @@ def mmstar_process_results_ko(doc, results):
     score = exact_match_ko(pred, gt)
     category = doc["category"]
     l2_category = doc["l2_category"]
-    return {category: {"question_id": doc["index"], "l2_category": l2_category, "score": score}, "average": {"question_id": doc["index"], "l2_category": l2_category, "score": score}}
+    sample = {"question_id": doc["index"], "l2_category": l2_category, "score": score}
+    return {category: sample, "average": sample, "overall": sample}
 
 
 def mmstar_process_results(doc, results):
@@ -120,7 +127,8 @@ def mmstar_process_results(doc, results):
     score = exact_match(pred, gt)
     category = doc["category"]
     l2_category = doc["l2_category"]
-    return {category: {"question_id": doc["index"], "l2_category": l2_category, "score": score}, "average": {"question_id": doc["index"], "l2_category": l2_category, "score": score}}
+    sample = {"question_id": doc["index"], "l2_category": l2_category, "score": score}
+    return {category: sample, "average": sample, "overall": sample}
 
 
 def mmstar_aggregate_results(results):
@@ -144,3 +152,8 @@ def mmstar_aggregate_results(results):
 
     avg_score = sum(l2_category_avg_score.values()) / len(l2_category_avg_score)
     return avg_score
+
+
+def mmstar_aggregate_overall(results):
+    """Official MMStar Overall: accuracy over all samples (equal to the mean of the six 250-sample core capabilities)."""
+    return sum(result["score"] for result in results) / len(results)

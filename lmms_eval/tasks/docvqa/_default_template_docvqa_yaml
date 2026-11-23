@@ -1,4 +1,5 @@
-dataset_path: lmms-lab/DocVQA
+# dataset_path: https://huggingface.co/datasets/lmms-lab-encoder/DocVQA
+dataset_path: lmms-lab-encoder/DocVQA
 dataset_name: DocVQA
 dataset_kwargs:
   token: True

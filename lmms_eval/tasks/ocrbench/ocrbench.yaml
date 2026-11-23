@@ -1,3 +1,4 @@
+# dataset_path: https://huggingface.co/datasets/echo840/OCRBench
 dataset_path: echo840/OCRBench
 dataset_kwargs:
   token: True

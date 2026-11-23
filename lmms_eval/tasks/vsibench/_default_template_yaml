@@ -1,3 +1,4 @@
+# dataset_path: https://huggingface.co/datasets/nyu-visionx/VSI-Bench
 dataset_path: nyu-visionx/VSI-Bench
 
 output_type: generate_until

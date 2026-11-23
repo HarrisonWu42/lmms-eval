@@ -1,3 +1,4 @@
+# dataset_path: https://huggingface.co/datasets/Lin-Chen/MMStar
 dataset_path: Lin-Chen/MMStar
 task: "mmstar"
 tag:
@@ -6,3 +7,5 @@ doc_to_visual: !function utils.mmstar_doc_to_visual
 doc_to_text: !function utils.mmstar_doc_to_text
 process_results: !function utils.mmstar_process_results
 include: _default_template_yaml
+# Snapshot split: mmstar.parquet; Hugging Face split: val.
+test_split: val

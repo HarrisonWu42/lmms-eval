@@ -1,4 +1,5 @@
-dataset_path: lmms-lab/POPE
+# dataset_path: https://huggingface.co/datasets/lmms-lab-encoder/POPE
+dataset_path: lmms-lab-encoder/POPE
 dataset_kwargs:
   token: True
 task: "pope"

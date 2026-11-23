@@ -1,4 +1,6 @@
-dataset_path: lmms-lab/Video-MME
+# dataset_path: https://huggingface.co/datasets/lmms-eval/Video-MME
+dataset_path: lmms-eval/Video-MME
+dataset_name: videomme
 dataset_kwargs:
   token: True
   cache_dir: videomme

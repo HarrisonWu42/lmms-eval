@@ -1,3 +1,4 @@
+# dataset_path: https://huggingface.co/datasets/OpenGVLab/MVBench
 dataset_path: OpenGVLab/MVBench
 dataset_kwargs:
   token: True

@@ -1,4 +1,5 @@
-dataset_path: lmms-lab/RefCOCOg
+# dataset_path: https://huggingface.co/datasets/lmms-lab-encoder/RefCOCOg
+dataset_path: lmms-lab-encoder/RefCOCOg
 output_type: generate_until
 process_docs: !function utils_rec.refcoco_bbox_rec_preprocess_dataset
 doc_to_visual: !function utils_rec.refcoco_bbox_rec_doc_to_visual

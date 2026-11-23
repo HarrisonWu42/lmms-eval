@@ -1,4 +1,5 @@
-dataset_path: lmms-lab/MMVU
+# dataset_path: https://huggingface.co/datasets/lmms-eval/MMVU
+dataset_path: lmms-eval/MMVU
 dataset_kwargs:
   token: True
   cache_dir: mmvu

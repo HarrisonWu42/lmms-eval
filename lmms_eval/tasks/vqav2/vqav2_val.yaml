@@ -1,5 +1,7 @@
 task: "vqav2_val"
 include: _default_template_vqav2_yaml
+# dataset_path: https://huggingface.co/datasets/lmms-lab-encoder/VQAv2
+dataset_path: lmms-lab-encoder/VQAv2
 test_split: validation
 metric_list:
   - metric: exact_match

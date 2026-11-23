@@ -1,4 +1,5 @@
-dataset_path: lmms-lab/VideoMMMU
+# dataset_path: https://huggingface.co/datasets/lmms-eval/VideoMMMU
+dataset_path: lmms-eval/VideoMMMU
 dataset_kwargs:
   token: True
   video: True
