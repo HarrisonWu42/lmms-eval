@@ -1,3 +1,23 @@
+> **OmniSpeed development fork.** This checkout extends lmms-eval 0.7.2 for
+> [OmniSpeed](https://github.com/HarrisonWu42/OmniSpeed). Use the commit pinned by
+> OmniSpeed's submodule; the upstream PyPI package does not contain these changes.
+> Upstream authorship, license and documentation are retained below.
+>
+> Custom audio tasks: [MMAU](lmms_eval/tasks/mmau_omnispeed/README.md),
+> [MMAU-Pro](lmms_eval/tasks/mmau_pro/README.md),
+> [MMAR](lmms_eval/tasks/mmar_omnispeed/README.md),
+> [MMSU](lmms_eval/tasks/mmsu_omnispeed/README.md), and
+> [AudioMarathon](lmms_eval/tasks/audiomarathon_omnispeed/README.md).
+> Other fork changes include dataset adapters, lazy judge initialization, and
+> platform integration. OmniSpeed protocols are distinguished from upstream
+> benchmark protocols in the task documentation; their scores are not interchangeable.
+>
+> Install through OmniSpeed's `scripts/setup/install.sh` for its pinned environment.
+> This development checkout still contains machine-specific dataset/model defaults;
+> configure your local paths before running. An upstream `pip install lmms-eval`
+> is not a replacement for this submodule. AudioMarathon's data publication status
+> and required local layout are documented in its task README.
+
 <p align="center" width="70%">
 <img src="https://i.postimg.cc/KvkLzbF9/WX20241212-014400-2x.png">
 </p>
