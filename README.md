@@ -25,6 +25,8 @@ pinned by your OmniSpeed checkout.
 The task guides describe protocol differences from the upstream benchmarks.
 Scores from different protocols or dataset versions are not interchangeable.
 Check each guide for the required data layout and data availability.
+For download, audio extraction, and directory setup, see the
+[audio data preparation guide](docs/omnispeed_audio_data.zh.md) (Chinese).
 
 ## Use with OmniSpeed
 

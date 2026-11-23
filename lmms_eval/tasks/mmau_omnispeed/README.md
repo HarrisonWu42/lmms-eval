@@ -1,5 +1,18 @@
 # MMAU OmniSpeed
 
+## Upstream and OmniSpeed variants
+
+| Task group | Protocol |
+| --- | --- |
+| `mmau` | [Pinned upstream](../mmau/UPSTREAM.md): HF data, letter prompts, original parser including random choice on parse failure. |
+| `mmau_omnispeed` | Prepared local data, answer-tag prompts, answer normalization and option-order checks described below. |
+
+Both groups contain Mini and Test; their scores are not interchangeable.
+The raw/submission comparison metrics below reuse the official token-set rule on
+existing responses; they are not separate model runs using official prompts.
+`mmau_pro` owns its own audio and MCQ helpers and does not depend on these variants.
+Historical task names and results remain unchanged.
+
 This task preserves the evaluation protocol contributed by Bowen Lu. Its
 helpers are self-contained; retired task directories are not needed.
 
@@ -8,11 +21,11 @@ helpers are self-contained; retired task directories are not needed.
 - `mmau_omnispeed_test_mini`: Parquet prepared from the 1,000-row MMAU-v05.15.25 JSON, with external WAVs.
 - `mmau_omnispeed_test`: the 9,000-row Parquet and external WAVs; submission only.
 
-Set `dataset_kwargs.data_dir` directly in `mmau_omnispeed_test_mini.yaml` to
-your `test-mini` directory. Its YAML anchor also sets the audio root, so edit
-the directory only once. For Test, edit `dataset_path` in
-`mmau_omnispeed_test.yaml` to the directory containing `test/`. Both default
-to the LMU benchmark location; no environment variable is required.
+Set `OMNISPEED_DATA_ROOT` before loading these tasks. Mini uses
+`${OMNISPEED_DATA_ROOT}/mmau_omnispeed/test-mini`; Test uses
+`${OMNISPEED_DATA_ROOT}/mmau_omnispeed`, containing `test/`.
+YAML anchors keep audio paths aligned with these directories; no YAML edit is needed.
+See [audio data preparation](../../../docs/omnispeed_audio_data.zh.md) for downloads and WAV extraction.
 
 ## Prepare Mini
 

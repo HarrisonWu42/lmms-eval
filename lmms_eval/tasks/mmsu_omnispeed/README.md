@@ -1,5 +1,14 @@
 # MMSU OmniSpeed
 
+## Upstream and OmniSpeed variants
+
+| Task | Protocol |
+| --- | --- |
+| `mmsu` | [Pinned upstream](../mmsu/UPSTREAM.md): original HF input and random choice on parse failure. |
+| `mmsu_omnispeed` | Updated JSONL choices and labels; letter scoring, parse failures counted wrong, all samples included. |
+
+The tasks do not import each other. Historical task names and results remain unchanged.
+
 This task preserves the JSONL labels and letter-answer protocol contributed by
 Bowen Lu. The 5,000 records include four E answers; repeated answer text uses its
 first exact matching option. Unparseable responses count as wrong, and accuracy
@@ -7,9 +16,10 @@ is reported in percent over all samples. Decoding is greedy, at most 256 tokens,
 with the protocol's double-newline stop.
 
 All prompt, parser, aggregation and audio helpers belong to this directory.
-Set `dataset_kwargs.data_dir` directly in `mmsu_omnispeed.yaml` to your local
-`mmsu` directory. This single setting locates `MMSU.jsonl`, `data/*.parquet`
-and `_audio_cache/`; no environment variable is required. Download
+Set `OMNISPEED_DATA_ROOT`; the default YAML reads `${OMNISPEED_DATA_ROOT}/mmsu`
+for `MMSU.jsonl`, `data/*.parquet`, and `_audio_cache/`. No YAML edit is needed.
+See [audio data preparation](../../../docs/omnispeed_audio_data.zh.md) for download and cache commands.
+Download
 [EIT-NLP/MMSU](https://huggingface.co/datasets/EIT-NLP/MMSU) into `mmsu` and run
 `python materialize_wav_cache.py` inside it to prepare all audio in advance.
 The YAML also documents the online JSONL URL; local audio/Parquet files are

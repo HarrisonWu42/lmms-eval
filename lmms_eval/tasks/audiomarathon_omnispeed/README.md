@@ -33,3 +33,7 @@ from the previous LMU evaluation. The other nine manifests are unchanged.
 Keep historical results and manifests separate: previous HAD and overall
 scores are not results for this new sample set. Metric keys remain unchanged
 for result readers, but group/subtask names use the new prefix.
+
+Keep the original audio subdirectories (`DESED/`, `GTZAN/`, `HAD/`,
+`librispeech-long/`, `race_audio/`, `SLUE/`, `TAU/`, `VESUS/`, `VoxCeleb/`).
+Data-root setup is covered in [audio data preparation](../../../docs/omnispeed_audio_data.zh.md).
