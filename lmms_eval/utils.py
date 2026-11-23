@@ -919,6 +919,42 @@ def import_function(loader, node):
         raise ImportError(f"Failed to import function '{function_name}' from module '{module_name}'. " f"Tried relative path '{module_path}' and absolute import.") from ex
 
 
+def _resolve_dataset_paths(config, yaml_dir):
+    """Resolve environment variables in dataset paths, leaving prompts untouched."""
+    def expand(value):
+        if isinstance(value, dict):
+            return {key: expand(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [expand(item) for item in value]
+        if not isinstance(value, str):
+            return value
+
+        def environment(match):
+            name = match.group(1)
+            if not os.environ.get(name):
+                raise ValueError(f"Set {name} before loading dataset paths for task {config.get('task', '')}")
+            return os.environ[name]
+
+        return os.path.expanduser(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", environment, value))
+
+    if isinstance(config.get("dataset_path"), str):
+        path = expand(config["dataset_path"])
+        if path.startswith("./") and path.endswith(".py"):
+            path = os.path.abspath(os.path.join(yaml_dir, path))
+        config["dataset_path"] = path
+    dataset_kwargs = config.get("dataset_kwargs") or {}
+    for key in ("data_dir", "data_files"):
+        if key in dataset_kwargs:
+            dataset_kwargs[key] = expand(dataset_kwargs[key])
+    specific = config.get("lmms_eval_specific_kwargs") or {}
+    # Tasks use either flat kwargs (AudioMarathon) or model-specific mappings.
+    for kwargs in [specific, *(value for value in specific.values() if isinstance(value, dict))]:
+        for key in ("dataset_path", "data_dir", "audio_root", "audio_cache_dir"):
+            if key in kwargs:
+                kwargs[key] = expand(kwargs[key])
+    return config
+
+
 def load_yaml_config(yaml_path=None, yaml_config=None, yaml_dir=None, mode="full"):
     if mode == "simple":
         constructor_fn = ignore_constructor
@@ -962,7 +998,9 @@ def load_yaml_config(yaml_path=None, yaml_config=None, yaml_dir=None, mode="full
                 raise ex
 
         final_yaml_config.update(yaml_config)
-        return final_yaml_config
+        yaml_config = final_yaml_config
+    if mode == "full":
+        return _resolve_dataset_paths(yaml_config, yaml_dir)
     return yaml_config
 
 
