@@ -22,11 +22,48 @@ pinned by your OmniSpeed checkout.
 | MMSU | `mmsu_omnispeed` | [Task guide](lmms_eval/tasks/mmsu_omnispeed/README.md) |
 | AudioMarathon | `audiomarathon_omnispeed` | [Task guide](lmms_eval/tasks/audiomarathon_omnispeed/README.md) |
 
+### Omni 8-Benchmark Audio-Video Suite
+
+All 8 omnimodal offline benchmarks use independent `Omnispeed-*` task definitions and scoped `run.py` entrypoints (upstream `worldsense/`, `videomme/`, `av_speakerbench/`, and `video_holmes/` remain untouched), supporting `qwen2_5_omni`, `qwen3_omni`, and `--model omnispeed` with identical protocols, TMRoPE scalar `fps` forwarding, audio/frame-cap guards, and video-level `cluster_key` clustered standard errors.
+
+| # | Omni benchmark | Task(s) | Scoped runner (`python -m ...`) | Scale (default) | Guide & protocol |
+| :---: | --- | --- | --- | --- | --- |
+| 1 | WorldSense | `Omnispeed-VLMEvalKit-WorldSense` | `lmms_eval.tasks.omnispeed_vlmevalkit_worldsense.run` | 1,662 videos / 3,172 QAs | [Task guide](lmms_eval/tasks/omnispeed_vlmevalkit_worldsense/README.md) |
+| 2 | Video-MME *(w/ Audio, w/o Subs)* | `Omnispeed-VideoMME` | `lmms_eval.tasks.omnispeed_videomme.run` | 900 videos / 2,700 QAs | [Task guide](lmms_eval/tasks/omnispeed_videomme/README.md) |
+| 3 | Daily-Omni | `Omnispeed-Daily-Omni` | `lmms_eval.tasks.omnispeed_daily_omni.run` | 684 videos / 1,197 QAs | [Task guide](lmms_eval/tasks/omnispeed_daily_omni/README.md) |
+| 4 | AV-SpeakerBench | `Omnispeed-AV-SpeakerBench` *(+`-Audio`, `-Visual`)* | `lmms_eval.tasks.omnispeed_av_speakerbench.run` | 2,053 clips / 3,212 QAs | [Task guide](lmms_eval/tasks/omnispeed_av_speakerbench/README.md) |
+| 5 | AVUTBench | `Omnispeed-AVUTBench` *(+`-Gemini`, `-Full`)* | `lmms_eval.tasks.omnispeed_avutbench.run` | 691 videos / 1,734 QAs | [Task guide](lmms_eval/tasks/omnispeed_avutbench/README.md) |
+| 6 | Video-Holmes (V1) | `Omnispeed-VideoHolmes` | `lmms_eval.tasks.omnispeed_video_holmes.run` | 270 videos / 1,837 QAs | [Task guide](lmms_eval/tasks/omnispeed_video_holmes/README.md) |
+| 7 | OmniVideoBench | `Omnispeed-OmniVideoBench` | `lmms_eval.tasks.omnispeed_omnivideobench.run` | 628 videos / 1,000 QAs | [Task guide](lmms_eval/tasks/omnispeed_omnivideobench/README.md) |
+| 8 | LVOmniBench | `Omnispeed-LVOmniBench` | `lmms_eval.tasks.omnispeed_lvomnibench.run` | 275 videos / 1,014 QAs | [Task guide](lmms_eval/tasks/omnispeed_lvomnibench/README.md) |
+
 The task guides describe protocol differences from the upstream benchmarks.
+For Qwen2.5-Omni, the AV-Human and Video-MME runners use the
+[SEATS video settings](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/scripts/base/eval_qwen2_5_omni_zip.sh#L70-L96)
+at 2 fps with up to 128 and 768 frames, respectively. Both pass
+`min_pixels=100352,max_pixels=112896,total_pixels=19267584` per video.
+Local prompts, decoding and scoring are unchanged.
 Scores from different protocols or dataset versions are not interchangeable.
 Check each guide for the required data layout and data availability.
 For download, audio extraction, and directory setup, see the
 [audio data preparation guide](docs/omnispeed_audio_data.zh.md) (Chinese).
+
+### Qwen Omni batch inference
+
+For text answers, both `simple` and `chat` support `--batch_size 2` or higher
+with `qwen2_5_omni` and `qwen3_omni`. The adapters process each conversation
+at its own sampled video FPS, left-pad text, right-pad audio frames and
+call `generate()` once per compatible group. The batch size is an upper bound.
+Generation settings and embedded-audio modes must match. A failed group is
+split for retry. Use `--batch_size 1` for single-request latency comparisons.
+
+For Qwen3-Omni, use FlashAttention 2 on the audio tower to batch audio inputs.
+With Transformers 4.57.3, eager and SDPA can mix packed audio across examples.
+The adapter isolates audio requests on other or unknown backends. This guard
+does not prevent batching silent video, images or text. Multiple videos in one
+conversation still share a scalar FPS. Task-specific single-item requirements
+remain in force for WorldSense, Video-MME, Daily-Omni, OmniVideoBench and
+LVOmniBench.
 
 ## Use with OmniSpeed
 

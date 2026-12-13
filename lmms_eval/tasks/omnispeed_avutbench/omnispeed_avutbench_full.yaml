@@ -1,0 +1,11 @@
+group: Omnispeed-AVUTBench-Full
+task:
+  - Omnispeed-AVUTBench
+  - Omnispeed-AVUTBench-Gemini
+aggregate_metric_list:
+  - metric: accuracy
+    aggregation: mean
+    weight_by_size: true
+metadata:
+  version: 1.0
+  scoring: sample_weighted_accuracy

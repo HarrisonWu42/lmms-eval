@@ -1,0 +1,85 @@
+# Official release prepared locally under OMNISPEED_DATA_ROOT/AV-SpeakerBench.
+dataset_path: csv
+dataset_kwargs:
+  data_dir: ${OMNISPEED_DATA_ROOT}/AV-SpeakerBench
+  data_files:
+    test: test.csv
+task: Omnispeed-AV-SpeakerBench
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+reasoning_tags: "none"
+cluster_key: audio_visual_path
+process_docs: !function utils.process_docs
+doc_to_visual: !function utils.doc_to_audiovisual
+doc_to_messages: !function utils.doc_to_messages_av
+doc_to_text: !function utils.doc_to_text_av
+doc_to_target: !function utils.doc_to_target
+generation_kwargs:
+  max_new_tokens: 1024
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.process_results
+metric_list:
+  - metric: accuracy
+    aggregation: !function utils.aggregate_accuracy
+    higher_is_better: true
+  - metric: invalid_response_rate
+    aggregation: !function utils.aggregate_invalid_rate
+    higher_is_better: false
+  - metric: Speaker_centric
+    aggregation: !function utils.aggregate_speaker_centric
+    higher_is_better: true
+  - metric: Visual_centric
+    aggregation: !function utils.aggregate_visual_centric
+    higher_is_better: true
+  - metric: Audio_centric
+    aggregation: !function utils.aggregate_audio_centric
+    higher_is_better: true
+  - metric: Speaker_Detection
+    aggregation: !function utils.aggregate_speaker_detection
+    higher_is_better: true
+  - metric: Speaker_Recognition
+    aggregation: !function utils.aggregate_speaker_recognition
+    higher_is_better: true
+  - metric: Speaker_Counting
+    aggregation: !function utils.aggregate_speaker_counting
+    higher_is_better: true
+  - metric: Attribute_Recognition
+    aggregation: !function utils.aggregate_attribute_recognition
+    higher_is_better: true
+  - metric: Activity_Recognition
+    aggregation: !function utils.aggregate_activity_recognition
+    higher_is_better: true
+  - metric: Visual_Counting
+    aggregation: !function utils.aggregate_visual_counting
+    higher_is_better: true
+  - metric: Speech_Recognition
+    aggregation: !function utils.aggregate_speech_recognition
+    higher_is_better: true
+  - metric: Speech_Duration
+    aggregation: !function utils.aggregate_speech_duration
+    higher_is_better: true
+  - metric: Speech_Pitch
+    aggregation: !function utils.aggregate_speech_pitch
+    higher_is_better: true
+  - metric: Speech_Rate
+    aggregation: !function utils.aggregate_speech_rate
+    higher_is_better: true
+  - metric: Speech_Intensity
+    aggregation: !function utils.aggregate_speech_intensity
+    higher_is_better: true
+  - metric: Speech_Counting
+    aggregation: !function utils.aggregate_speech_counting
+    higher_is_better: true
+metadata:
+  runner: lmms_eval.tasks.omnispeed_av_speakerbench.run
+  version: 1.0
+  modality: audiovisual
+  use_audio_in_video: true
+  requires_audio: true
+  official_repo: https://github.com/plnguyen2908/AV-SpeakerBench
+  official_revision: 533d8a3749035f3f0448170cfe7fd220f523de82
+  protocol: official_paper_fig7_strict_no_fallback_v1

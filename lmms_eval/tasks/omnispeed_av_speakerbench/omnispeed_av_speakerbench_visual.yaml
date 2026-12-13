@@ -1,0 +1,15 @@
+include: omnispeed_av_speakerbench.yaml
+task: Omnispeed-AV-SpeakerBench-Visual
+cluster_key: visual_path
+doc_to_visual: !function utils.doc_to_visual
+doc_to_messages: !function utils.doc_to_messages_visual
+doc_to_text: !function utils.doc_to_text_visual
+metadata:
+  runner: lmms_eval.tasks.omnispeed_av_speakerbench.run
+  version: 1.0
+  modality: visual
+  use_audio_in_video: false
+  requires_audio: false
+  official_repo: https://github.com/plnguyen2908/AV-SpeakerBench
+  official_revision: 533d8a3749035f3f0448170cfe7fd220f523de82
+  protocol: official_paper_fig7_strict_no_fallback_v1

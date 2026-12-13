@@ -5,7 +5,6 @@ import numpy as np
 import torch
 from accelerate import Accelerator, DistributedType
 from loguru import logger as eval_logger
-from moviepy import VideoFileClip
 from PIL import Image
 from tqdm import tqdm
 
@@ -14,6 +13,12 @@ from lmms_eval.api.instance import Instance
 from lmms_eval.api.model import lmms
 from lmms_eval.api.registry import register_model
 from lmms_eval.models.model_utils.audio_processing import split_audio
+from lmms_eval.models.simple.qwen2_5_omni import (
+    QwenOmniGeneration,
+    _has_audio_stream,
+    _media_kwargs,
+    _normalize_use_audio_in_video,
+)
 
 try:
     from transformers import Qwen3OmniMoeForConditionalGeneration, Qwen3OmniMoeProcessor
@@ -27,11 +32,13 @@ except ImportError:
 
 
 @register_model("qwen3_omni")
-class Qwen3_Omni(lmms):
+class Qwen3_Omni(QwenOmniGeneration, lmms):
     """
     Qwen3-Omni-30B-A3B-Instruct
     https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct
     """
+
+    _qwen3_omni = True
 
     def __init__(
         self,
@@ -41,12 +48,19 @@ class Qwen3_Omni(lmms):
         batch_size: Optional[Union[int, str]] = 1,
         use_cache: bool = True,
         attn_implementation: Optional[str] = "flash_attention_2",
-        max_num_frames: int = 128,
+        max_num_frames: Optional[int] = None,
         system_prompt: str = "You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, capable of perceiving auditory and visual inputs, as well as generating text and speech.",
+        use_audio_in_video: Optional[bool] = None,
+        fps: Optional[float] = None,
+        max_pixels: Optional[int] = None,
+        min_pixels: Optional[int] = None,
         **kwargs,
     ) -> None:
         super().__init__()
         assert kwargs == {}, f"Unexpected kwargs: {kwargs}"
+        self.use_audio_in_video = _normalize_use_audio_in_video(use_audio_in_video)
+        self.fps = fps
+        self.video_kwargs, self.image_kwargs = _media_kwargs(fps, max_num_frames, max_pixels, min_pixels)
 
         accelerator = Accelerator()
         if accelerator.num_processes > 1:
@@ -56,8 +70,8 @@ class Qwen3_Omni(lmms):
             self._device = torch.device(device)
             self.device_map = device_map
         else:
-            self._device = torch.device(f"cuda:{accelerator.local_process_index}")
-            self.device_map = f"cuda:{accelerator.local_process_index}"
+            self._device = torch.device(device)
+            self.device_map = device_map
 
         model_kwargs = {
             "torch_dtype": "auto",
@@ -91,7 +105,7 @@ class Qwen3_Omni(lmms):
             self.accelerator = accelerator
             if self.accelerator.is_local_main_process:
                 eval_logger.info(f"Using {accelerator.num_processes} devices with data parallelism")
-            self._rank = self.accelerator.local_process_index
+            self._rank = self.accelerator.process_index
             self._world_size = self.accelerator.num_processes
         else:
             self._rank = 0
@@ -253,12 +267,106 @@ class Qwen3_Omni(lmms):
         return 16000  # default
 
     def _check_if_video_has_audio(self, video_path):
-        clip = VideoFileClip(video_path)
-        return clip.audio is not None
+        return _has_audio_stream(video_path)
+
+    def _simple_messages(self, request):
+        context, _, doc_to_visual, doc_id, task, split = request
+        visuals = [doc_to_visual(self.task_dict[task][split][doc_id])]
+        # Preserve grouping for mixed modalities (e.g., [audio, image])
+        should_flatten = True
+        if visuals and isinstance(visuals[0], (list, tuple)) and len(visuals[0]) > 1:
+            first_visual = visuals[0]
+            has_audio = any(isinstance(v, dict) or type(v).__name__ == "AudioDecoder" for v in first_visual)
+            has_image = any(isinstance(v, Image.Image) for v in first_visual)
+            has_video = any(isinstance(v, str) and v.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")) for v in first_visual)
+            if sum([has_audio, has_image, has_video]) > 1:
+                should_flatten = False
+
+        if should_flatten:
+            visuals = self.flatten(visuals)
+
+        message = [
+            {
+                "role": "system",
+                "content": [{"type": "text", "text": self.system_prompt}],
+            }
+        ]
+        if len(visuals) > 0:
+            visual = visuals[0]
+            if isinstance(visual, str) and visual.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
+                message.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "video", "video": visual, **self.video_kwargs},
+                            {"type": "text", "text": context},
+                        ],
+                    }
+                )
+
+            elif isinstance(visual, Image.Image):
+                message.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image", "image": visual, **self.image_kwargs},
+                            {"type": "text", "text": context},
+                        ],
+                    }
+                )
+
+            elif isinstance(visual, (list, tuple)) and all(isinstance(v, Image.Image) for v in visual):
+                single_message = {"role": "user", "content": []}
+                for v in visual:
+                    single_message["content"].append({"type": "image", "image": v, **self.image_kwargs})
+                single_message["content"].append({"type": "text", "text": context})
+                message.append(single_message)
+
+            elif isinstance(visual, dict) or type(visual).__name__ == "AudioDecoder":
+                audio_dict = self._decode_audio(visual)
+                audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
+                audio_splits = split_audio(audio, 4800000)
+                single_message = {"role": "user", "content": []}
+                for j in range(len(audio_splits)):
+                    single_message["content"].append({"type": "audio", "audio": audio_splits[j]})
+                single_message["content"].append({"type": "text", "text": context})
+                message.append(single_message)
+
+            elif isinstance(visual, (list, tuple)) and len(visual) > 0 and all(isinstance(v, dict) or type(v).__name__ == "AudioDecoder" for v in visual):
+                for j, v in enumerate(visual):
+                    audio_dict = self._decode_audio(v)
+                    audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
+                    audio_splits = split_audio(audio, 4800000)
+                    single_message = {"role": "user", "content": []}
+                    for k in range(len(audio_splits)):
+                        single_message["content"].append({"type": "audio", "audio": audio_splits[k]})
+                    single_message["content"].append({"type": "text", "text": context})
+                    message.append(single_message)
+
+            elif isinstance(visual, (list, tuple)) and len(visual) > 0:
+                single_message = {"role": "user", "content": []}
+                for v in visual:
+                    if isinstance(v, Image.Image):
+                        single_message["content"].append({"type": "image", "image": v, **self.image_kwargs})
+                    elif isinstance(v, dict) or type(v).__name__ == "AudioDecoder":
+                        audio_dict = self._decode_audio(v)
+                        audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
+                        audio_splits = split_audio(audio, 4800000)
+                        for audio_chunk in audio_splits:
+                            single_message["content"].append({"type": "audio", "audio": audio_chunk})
+                    elif isinstance(v, str) and v.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
+                        single_message["content"].append({"type": "video", "video": v, **self.video_kwargs})
+                single_message["content"].append({"type": "text", "text": context})
+                message.append(single_message)
+
+            else:
+                raise ValueError(f"Unknown visual type: {type(visual)}")
+        else:
+            message.append({"role": "user", "content": [{"type": "text", "text": context}]})
+        return message
 
     def generate_until(self, requests: List[Instance]) -> List[str]:
         res = []
-        current_use_audio = False
 
         def _collate(x):
             toks = self.tokenizer.encode(x[0])
@@ -269,181 +377,13 @@ class Qwen3_Omni(lmms):
         chunks = re_ords.get_batched(n=self.batch_size, batch_fn=None)
 
         for chunk in chunks:
-            contexts, all_gen_kwargs, doc_to_visual, doc_id, task, split = zip(*chunk)
-            task = task[0]
-            split = split[0]
-            visuals = [doc_to_visual[0](self.task_dict[task][split][ids]) for ids in doc_id]
-
-            # Preserve grouping for mixed modalities (e.g., [audio, image])
-            should_flatten = True
-            if visuals and isinstance(visuals[0], (list, tuple)) and len(visuals[0]) > 1:
-                first_visual = visuals[0]
-                has_audio = any(isinstance(v, dict) or type(v).__name__ == "AudioDecoder" for v in first_visual)
-                has_image = any(isinstance(v, Image.Image) for v in first_visual)
-                has_video = any(isinstance(v, str) and v.endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")) for v in first_visual)
-                if sum([has_audio, has_image, has_video]) > 1:
-                    should_flatten = False
-
-            if should_flatten:
-                visuals = self.flatten(visuals)
-
-            gen_kwargs = all_gen_kwargs[0]
-
-            until = [self.tokenizer.decode(self.eot_token_id)]
-            if "until" in gen_kwargs:
-                until = gen_kwargs.pop("until")
-                if isinstance(until, str):
-                    until = [until]
-                elif not isinstance(until, list):
-                    raise ValueError(f"Expected `gen_kwargs['until']` to be of type Union[str,list] but got {type(until)}")
-
-            message = [
-                {
-                    "role": "system",
-                    "content": [{"type": "text", "text": self.system_prompt}],
-                }
-            ]
-            for i, context in enumerate(contexts):
-                if len(visuals) > 0:
-                    visual = visuals[i] if i < len(visuals) else None
-                    if isinstance(visual, str) and visual.endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-                        current_use_audio = self._check_if_video_has_audio(visual)
-                        message.append(
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "video", "video": visual},
-                                    {"type": "text", "text": context},
-                                ],
-                            }
-                        )
-
-                    elif isinstance(visual, Image.Image):
-                        message.append(
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "image", "image": visual},
-                                    {"type": "text", "text": context},
-                                ],
-                            }
-                        )
-
-                    elif isinstance(visual, (list, tuple)) and all(isinstance(v, Image.Image) for v in visual):
-                        single_message = {"role": "user", "content": []}
-                        for v in visual:
-                            single_message["content"].append({"type": "image", "image": v})
-                        single_message["content"].append({"type": "text", "text": context})
-                        message.append(single_message)
-
-                    elif isinstance(visual, dict) or type(visual).__name__ == "AudioDecoder":
-                        current_use_audio = True
-                        audio_dict = self._decode_audio(visual)
-                        audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
-                        audio_splits = split_audio(audio, 4800000)
-                        single_message = {"role": "user", "content": []}
-                        for j in range(len(audio_splits)):
-                            single_message["content"].append({"type": "audio", "audio": audio_splits[j]})
-                        single_message["content"].append({"type": "text", "text": context})
-                        message.append(single_message)
-
-                    elif isinstance(visual, (list, tuple)) and len(visual) > 0 and all(isinstance(v, dict) or type(v).__name__ == "AudioDecoder" for v in visual):
-                        current_use_audio = True
-                        for j, v in enumerate(visual):
-                            audio_dict = self._decode_audio(v)
-                            audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
-                            audio_splits = split_audio(audio, 4800000)
-                            single_message = {"role": "user", "content": []}
-                            for k in range(len(audio_splits)):
-                                single_message["content"].append({"type": "audio", "audio": audio_splits[k]})
-                            single_message["content"].append({"type": "text", "text": context})
-                            message.append(single_message)
-
-                    elif isinstance(visual, (list, tuple)) and len(visual) > 0:
-                        single_message = {"role": "user", "content": []}
-                        for v in visual:
-                            if isinstance(v, Image.Image):
-                                single_message["content"].append({"type": "image", "image": v})
-                            elif isinstance(v, dict) or type(v).__name__ == "AudioDecoder":
-                                current_use_audio = True
-                                audio_dict = self._decode_audio(v)
-                                audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
-                                audio_splits = split_audio(audio, 4800000)
-                                for audio_chunk in audio_splits:
-                                    single_message["content"].append({"type": "audio", "audio": audio_chunk})
-                            elif isinstance(v, str) and v.endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-                                current_use_audio = self._check_if_video_has_audio(v)
-                                single_message["content"].append({"type": "video", "video": v})
-                        single_message["content"].append({"type": "text", "text": context})
-                        message.append(single_message)
-
-                    else:
-                        raise ValueError(f"Unknown visual type: {type(visual)}")
-                else:
-                    message.append({"role": "user", "content": [{"type": "text", "text": context}]})
-
-            text = self.processor.apply_chat_template(message, add_generation_prompt=True, tokenize=False)
-            audios, images, videos = process_mm_info(message, use_audio_in_video=current_use_audio)
-            inputs = self.processor(
-                text=text,
-                audio=audios,
-                images=images,
-                videos=videos,
-                return_tensors="pt",
-                padding=True,
-                use_audio_in_video=current_use_audio,
-            )
-
-            if self.device_map == "auto":
-                inputs = inputs.to("cuda").to(self.model.dtype)
-            else:
-                inputs = inputs.to(self.model.device).to(self.model.dtype)
-
-            if "max_new_tokens" not in gen_kwargs:
-                gen_kwargs["max_new_tokens"] = 4096
-            if "temperature" not in gen_kwargs:
-                gen_kwargs["temperature"] = 0
-            if "top_p" not in gen_kwargs:
-                gen_kwargs["top_p"] = None
-            if "num_beams" not in gen_kwargs:
-                gen_kwargs["num_beams"] = 1
-
-            pad_token_id = self.tokenizer.pad_token_id
-
-            try:
-                cont = self.model.generate(
-                    **inputs,
-                    return_audio=False,
-                    eos_token_id=self.tokenizer.eos_token_id,
-                    pad_token_id=pad_token_id,
-                    do_sample=True if gen_kwargs["temperature"] > 0 else False,
-                    temperature=gen_kwargs["temperature"] if gen_kwargs["temperature"] > 0 else None,
-                    top_p=gen_kwargs["top_p"],
-                    num_beams=gen_kwargs["num_beams"],
-                    max_new_tokens=gen_kwargs["max_new_tokens"],
-                    use_cache=self.use_cache,
-                    use_audio_in_video=current_use_audio,
-                    thinker_do_sample=False,
-                )
-                if isinstance(cont, tuple):
-                    cont = cont[0]
-            except Exception as e:
-                eval_logger.error(f"Error {e} in generating")
-                answer = ""
+            answers = self._omni_chunk(chunk, self._simple_messages, process_mm_info, chunk[0][1])
+            for request, answer in zip(chunk, answers, strict=True):
+                context, gen_kwargs = request[:2]
+                if answer is None:
+                    answer = ""
                 res.append(answer)
-                pbar.update(1)
                 self.cache_hook.add_partial("generate_until", (context, gen_kwargs), answer)
-                continue
-
-            generated_ids_trimmed = [out_ids[len(in_ids) :] for in_ids, out_ids in zip(inputs.input_ids, cont)]
-            answers = self.processor.batch_decode(
-                generated_ids_trimmed,
-                skip_special_tokens=True,
-                clean_up_tokenization_spaces=False,
-            )
-            for ans, context in zip(answers, contexts):
-                res.append(ans)
-                self.cache_hook.add_partial("generate_until", (context, gen_kwargs), ans)
                 pbar.update(1)
 
         res = re_ords.get_original(res)

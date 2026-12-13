@@ -1,0 +1,42 @@
+# Original annotations: https://huggingface.co/datasets/honglyhly/WorldSense
+# Read the nested JSON as one document, then expand its per-video questions.
+dataset_path: text
+dataset_kwargs:
+  data_dir: ${OMNISPEED_DATA_ROOT}/WorldSense
+  data_files:
+    test: worldsense_qa.json
+  sample_by: document
+task: Omnispeed-VLMEvalKit-WorldSense
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+reasoning_tags: "none"
+cluster_key: video
+process_docs: !function utils.worldsense_process_docs
+doc_to_visual: !function utils.worldsense_doc_to_visual
+doc_to_messages: !function utils.worldsense_doc_to_messages
+doc_to_text: !function utils.worldsense_doc_to_text
+doc_to_target: answer
+generation_kwargs:
+  max_new_tokens: 32
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.worldsense_process_results
+metric_list:
+  - metric: accuracy
+    aggregation: !function utils.worldsense_aggregate_results
+    higher_is_better: true
+  - metric: invalid_response_rate
+    aggregation: !function utils.aggregate_invalid_rate
+    higher_is_better: false
+lmms_eval_specific_kwargs:
+  default:
+    media_mode: video
+    frame_num: 32
+metadata:
+  version: 2.0
+  protocol: worldsense_native_av_strict_answers_v2
+  runner: lmms_eval.tasks.omnispeed_vlmevalkit_worldsense.run
+  requires_audio: true

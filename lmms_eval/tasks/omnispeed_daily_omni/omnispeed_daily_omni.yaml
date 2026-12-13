@@ -1,0 +1,68 @@
+# Official release: https://huggingface.co/datasets/liarliar/Daily-Omni
+# Supports standard lmms-eval and the optional failure-aware runner (see README).
+dataset_path: json
+dataset_kwargs:
+  data_dir: ${OMNISPEED_DATA_ROOT}/Daily-Omni
+  data_files:
+    test: qa.json
+task: Omnispeed-Daily-Omni
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+reasoning_tags: "none"
+cluster_key: video_id
+process_docs: !function utils.process_docs
+doc_to_visual: !function utils.doc_to_visual
+doc_to_text: !function utils.doc_to_text
+doc_to_messages: !function utils.doc_to_messages
+doc_to_target: !function utils.doc_to_target
+generation_kwargs:
+  max_new_tokens: 10
+  temperature: 0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.process_results
+metric_list:
+  - metric: dailyomni_score
+    aggregation: !function utils.aggregate_accuracy
+    higher_is_better: true
+  - metric: evaluated_count
+    aggregation: !function utils.aggregate_count
+    higher_is_better: true
+  - metric: failed_count
+    aggregation: !function utils.aggregate_count
+    higher_is_better: false
+  - metric: invalid_response_rate
+    aggregation: !function utils.aggregate_invalid_rate
+    higher_is_better: false
+  - metric: dur_30s
+    aggregation: !function utils.aggregate_dur_30s
+    higher_is_better: true
+  - metric: dur_60s
+    aggregation: !function utils.aggregate_dur_60s
+    higher_is_better: true
+  - metric: AV_Event_Alignment
+    aggregation: !function utils.aggregate_type_av_event_alignment
+    higher_is_better: true
+  - metric: Comparative
+    aggregation: !function utils.aggregate_type_comparative
+    higher_is_better: true
+  - metric: Context_understanding
+    aggregation: !function utils.aggregate_type_context_understanding
+    higher_is_better: true
+  - metric: Event_Sequence
+    aggregation: !function utils.aggregate_type_event_sequence
+    higher_is_better: true
+  - metric: Inference
+    aggregation: !function utils.aggregate_type_inference
+    higher_is_better: true
+  - metric: Reasoning
+    aggregation: !function utils.aggregate_type_reasoning
+    higher_is_better: true
+metadata:
+  version: 2.0
+  input_mode: all
+  requires_audio: true
+  use_audio_in_video: false
+  official_revision: c60a4a1fb0ddb04accf2a6373b8f9492c1eb5314
+  runner: lmms_eval.tasks.omnispeed_daily_omni.run

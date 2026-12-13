@@ -1,0 +1,61 @@
+# Official release, prepared locally. Use the task-local run.py entrypoint.
+dataset_path: parquet
+dataset_kwargs:
+  data_dir: ${OMNISPEED_DATA_ROOT}/OmniVideoBench
+  data_files:
+    test: data.parquet
+task: Omnispeed-OmniVideoBench
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+reasoning_tags: "none"
+cluster_key: video
+process_docs: !function utils.process_docs
+doc_to_visual: !function utils.doc_to_visual
+doc_to_text: !function utils.doc_to_text
+doc_to_messages: !function utils.doc_to_messages
+doc_to_target: correct_option
+generation_kwargs:
+  max_new_tokens: 1024
+  temperature: 0.7
+  do_sample: true
+process_results: !function utils.process_results
+metric_list:
+  - metric: accuracy_all
+    aggregation: !function utils.aggregate_accuracy_all
+    higher_is_better: true
+  - metric: omnivideobench_perception_score
+    aggregation: !function utils.aggregate_accuracy
+    higher_is_better: true
+  - metric: audio_speech
+    aggregation: !function utils.aggregate_audio_speech
+    higher_is_better: true
+  - metric: audio_sound
+    aggregation: !function utils.aggregate_audio_sound
+    higher_is_better: true
+  - metric: audio_music
+    aggregation: !function utils.aggregate_audio_music
+    higher_is_better: true
+  - metric: dur_0_1m
+    aggregation: !function utils.aggregate_dur_0_1m
+    higher_is_better: true
+  - metric: dur_1_5m
+    aggregation: !function utils.aggregate_dur_1_5m
+    higher_is_better: true
+  - metric: dur_5_10m
+    aggregation: !function utils.aggregate_dur_5_10m
+    higher_is_better: true
+  - metric: dur_10_30m
+    aggregation: !function utils.aggregate_dur_10_30m
+    higher_is_better: true
+  - metric: evaluated_count
+    aggregation: !function utils.aggregate_count
+    higher_is_better: true
+  - metric: excluded_count
+    aggregation: !function utils.aggregate_count
+    higher_is_better: false
+metadata:
+  requires_audio: true
+  version: 2.0
+  official_revision: fb7a5603bad0c08e28754a670001f04b45983ce3
+  runner: lmms_eval.tasks.omnispeed_omnivideobench.run

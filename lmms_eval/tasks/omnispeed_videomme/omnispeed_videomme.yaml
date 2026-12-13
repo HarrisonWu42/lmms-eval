@@ -1,0 +1,45 @@
+# Prepared local Video-MME annotations; no download or subtitle dependency.
+task: Omnispeed-VideoMME
+dataset_path: parquet
+dataset_kwargs:
+  data_dir: ${OMNISPEED_DATA_ROOT}/Video-MME
+  data_files:
+    test: "videomme/test-*.parquet"
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+reasoning_tags: "none"
+cluster_key: videoID
+process_docs: !function utils.process_docs
+doc_to_visual: !function utils.doc_to_visual
+doc_to_text: !function utils.doc_to_text
+doc_to_messages: !function utils.doc_to_messages
+doc_to_target: answer
+generation_kwargs:
+  max_new_tokens: 32
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.process_results
+metric_list:
+  - metric: accuracy
+    aggregation: !function utils.aggregate_accuracy
+    higher_is_better: true
+  - metric: short
+    aggregation: !function utils.aggregate_short
+    higher_is_better: true
+  - metric: medium
+    aggregation: !function utils.aggregate_medium
+    higher_is_better: true
+  - metric: long
+    aggregation: !function utils.aggregate_long
+    higher_is_better: true
+  - metric: invalid_response_rate
+    aggregation: !function utils.aggregate_invalid_rate
+    higher_is_better: false
+metadata:
+  version: 1.0
+  protocol: Video-MME (w/ Audio, w/o Subtitles)
+  runner: lmms_eval.tasks.omnispeed_videomme.run
+  requires_audio: true

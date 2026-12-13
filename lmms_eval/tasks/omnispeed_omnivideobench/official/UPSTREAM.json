@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/NJU-LINK/OmniVideoBench",
+  "revision": "fb7a5603bad0c08e28754a670001f04b45983ce3",
+  "files": {
+    "vision_process.py": {
+      "source": "utils/vision_process.py",
+      "sha256": "6ab4a298c08585ba35f6fd1b860157cbfda28317667fd826dcab9de672bb2f62"
+    },
+    "audio_process.py": {
+      "source": "utils/audio_process.py",
+      "sha256": "d6f73e0de9d0a231fa93033b01c51cb061a331b00cdab371f3d7b0d3466a5838"
+    }
+  }
+}

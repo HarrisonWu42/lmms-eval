@@ -48,6 +48,8 @@ class ChatMixin:
     more memory than Qwen-Omni's for the same clip).
 
     Subclasses must define `_infer_one(self, chat_messages, gen_kwargs) -> str`.
+    Optionally implement `_infer_batch(conversations, gen_kwargs)` returning one
+    string per conversation. A None row requests the normal single-item path.
     """
 
     is_simple = False
@@ -76,23 +78,30 @@ class ChatMixin:
 
         for chunk in chunks:
             ctx, doc_to_messages, all_gen_kwargs, doc_id, task, split = zip(*chunk)
-            task_name = task[0]
-            split_name = split[0]
-            gen_kwargs = dict(all_gen_kwargs[0])
+            conversations = []
+            for idx in range(len(doc_id)):
+                doc = self.task_dict[task[idx]][split[idx]][doc_id[idx]]
+                conversations.append(ChatMessages(messages=doc_to_messages[idx](doc)))
 
-            doc = self.task_dict[task_name][split_name][doc_id[0]]
-            raw_messages = doc_to_messages[0](doc)
-            chat_messages = ChatMessages(**{"messages": raw_messages})
+            infer_batch = getattr(self, "_infer_batch", None)
+            answers = [None] * len(chunk)
+            if len(chunk) > 1 and callable(infer_batch):
+                answers = infer_batch(conversations, dict(all_gen_kwargs[0]))
+                if len(answers) != len(chunk):
+                    raise ValueError("Chat batch returned the wrong number of answers")
 
-            try:
-                answer = self._infer_one(chat_messages, gen_kwargs)
-            except Exception as e:
-                eval_logger.error(f"Error in generating: {e}\n{traceback.format_exc()}")
-                answer = ""
+            for idx, answer in enumerate(answers):
+                gen_kwargs = dict(all_gen_kwargs[idx])
+                if answer is None:
+                    try:
+                        answer = self._infer_one(conversations[idx], gen_kwargs)
+                    except Exception as e:
+                        eval_logger.error(f"Error in generating: {e}\n{traceback.format_exc()}")
+                        answer = ""
 
-            res.append(answer)
-            self.cache_hook.add_partial("generate_until", (ctx[0], gen_kwargs), answer)
-            pbar.update(1)
+                res.append(answer)
+                self.cache_hook.add_partial("generate_until", (ctx[idx], gen_kwargs), answer)
+                pbar.update(1)
 
         res = re_ords.get_original(res)
         pbar.close()

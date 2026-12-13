@@ -1,0 +1,57 @@
+# Official AV-Human annotations, prepared locally; Gemini is opt-in.
+task: Omnispeed-AVUTBench
+dataset_path: json
+dataset_kwargs:
+  data_dir: ${OMNISPEED_DATA_ROOT}/AVUTBenchmark
+  data_files:
+    test: AV_Human_data.json
+test_split: test
+output_type: generate_until
+num_fewshot: 0
+reasoning_tags: "none"
+cluster_key: video_path
+process_docs: !function utils.process_docs
+doc_to_visual: !function utils.doc_to_visual
+doc_to_text: !function utils.doc_to_text
+doc_to_messages: !function utils.doc_to_messages
+doc_to_target: answer
+generation_kwargs:
+  max_new_tokens: 32
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.process_results
+metric_list:
+  - metric: accuracy
+    aggregation: !function utils.aggregate_accuracy
+    higher_is_better: true
+  - metric: invalid_response_rate
+    aggregation: !function utils.aggregate_invalid_rate
+    higher_is_better: false
+  - metric: AIE
+    aggregation: !function utils.aggregate_AIE
+    higher_is_better: true
+  - metric: ACC
+    aggregation: !function utils.aggregate_ACC
+    higher_is_better: true
+  - metric: AEL
+    aggregation: !function utils.aggregate_AEL
+    higher_is_better: true
+  - metric: AVCM
+    aggregation: !function utils.aggregate_AVCM
+    higher_is_better: true
+  - metric: AVOM
+    aggregation: !function utils.aggregate_AVOM
+    higher_is_better: true
+  - metric: AVTM
+    aggregation: !function utils.aggregate_AVTM
+    higher_is_better: true
+metadata:
+  version: 1.0
+  subset: AV-Human
+  protocol: official_avut_algorithm1_mcq_v1
+  requires_audio: true
+  use_audio_in_video: true
+  media_root_env: AVUTBENCH_VIDEO_DIR
+  runner: lmms_eval.tasks.omnispeed_avutbench.run
