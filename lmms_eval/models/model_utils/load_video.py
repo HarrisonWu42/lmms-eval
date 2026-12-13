@@ -105,38 +105,47 @@ def record_video_length_packet(container):
 
 
 def load_video_stream(container, num_frm: int = 8, fps: Optional[float] = None, force_include_last_frame=False):
-    # container = av.open(video_path)
-    total_frames = container.streams.video[0].frames
-    frame_rate = container.streams.video[0].average_rate
-    if fps is not None:
-        video_length = total_frames / frame_rate
-        num_frm = min(num_frm, int(video_length * fps))
-    sampled_frm = min(total_frames, num_frm)
-    indices = np.linspace(0, total_frames - 1, sampled_frm, dtype=int)
-    if force_include_last_frame:
-        last_frame = total_frames - 1
-        if last_frame not in indices:
-            indices = np.linspace(0, total_frames - 2, sampled_frm - 1, dtype=int)
-            indices = np.append(indices, last_frame)
-
-    return record_video_length_stream(container, indices)
+    stream = container.streams.video[0]
+    total_frames = int(stream.frames or 0)
+    if total_frames <= 0:
+        raise ValueError("Video stream metadata does not report total_frames")
+    frame_rate = float(stream.average_rate) if stream.average_rate is not None else None
+    sampled_frm = _compute_sample_count(total_frames, num_frm, fps, frame_rate)
+    indices = _compute_uniform_indices(total_frames, sampled_frm, force_include_last_frame=force_include_last_frame)
+    frames = record_video_length_stream(container, indices)
+    if not frames:
+        raise ValueError("Decoded 0 video frames via stream path")
+    return frames
 
 
-def load_video_packet(container, num_frm: int = 8, fps: Optional[float] = None):
-    frames = record_video_length_packet(container)
-    total_frames = len(frames)
-    frame_rate = container.streams.video[0].average_rate
-    if fps is not None:
-        video_length = total_frames / frame_rate
-        num_frm = min(num_frm, int(video_length * fps))
-    sampled_frm = min(total_frames, num_frm)
-    indices = np.linspace(0, total_frames - 1, sampled_frm, dtype=int)
-
-    # Append the last frame index if not already included
-    if total_frames - 1 not in indices:
-        indices = np.append(indices, total_frames - 1)
-
-    return [frames[i] for i in indices]
+def load_video_packet(container, num_frm: int = 8, fps: Optional[float] = None, force_include_last_frame=False):
+    stream = container.streams.video[0]
+    total_frames = int(stream.frames or 0)
+    if total_frames <= 0:
+        # Pass 1: count frames without retaining decoded pixel buffers in RAM.
+        for packet in container.demux(video=0):
+            for _ in packet.decode():
+                total_frames += 1
+        if total_frames <= 0:
+            raise ValueError("Decoded 0 video frames")
+        container.seek(0)
+    frame_rate = float(stream.average_rate) if stream.average_rate is not None else None
+    sampled_frm = _compute_sample_count(total_frames, num_frm, fps, frame_rate)
+    indices = _compute_uniform_indices(total_frames, sampled_frm, force_include_last_frame=force_include_last_frame)
+    index_set = set(indices)
+    max_idx = indices[-1]
+    selected = []
+    idx = 0
+    for packet in container.demux(video=0):
+        for frame in packet.decode():
+            if idx in index_set:
+                selected.append(frame)
+            idx += 1
+            if idx > max_idx:
+                return selected
+    if not selected:
+        raise ValueError("Decoded 0 video frames")
+    return selected
 
 
 def read_video_torchcodec(
@@ -310,7 +319,8 @@ def read_video(
     container.streams.video[0].thread_type = "AUTO"
 
     try:
-        if "webm" not in resolved_path and "mkv" not in resolved_path:
+        lower_path = resolved_path.lower()
+        if "webm" not in lower_path and "mkv" not in lower_path:
             # For mp4, we try loading with stream first
             try:
                 frames = load_video_stream(
@@ -321,9 +331,19 @@ def read_video(
                 )
             except Exception:
                 container.seek(0)
-                frames = record_video_length_packet(container)
+                frames = load_video_packet(
+                    container,
+                    num_frm,
+                    fps,
+                    force_include_last_frame=force_include_last_frame,
+                )
         else:
-            frames = record_video_length_packet(container)
+            frames = load_video_packet(
+                container,
+                num_frm,
+                fps,
+                force_include_last_frame=force_include_last_frame,
+            )
         first = frames[0].to_ndarray(format=format)
         output = np.empty((len(frames),) + first.shape, dtype=first.dtype)
         output[0] = first

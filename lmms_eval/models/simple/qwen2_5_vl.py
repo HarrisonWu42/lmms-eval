@@ -1,7 +1,6 @@
 import re
 from typing import List, Optional, Tuple, Union
 
-import decord
 import numpy as np
 import torch
 from accelerate import Accelerator, DistributedType
@@ -197,9 +196,10 @@ class Qwen2_5_VL(lmms):
         chunks = re_ords.get_batched(n=self.batch_size, batch_fn=None)
         for chunk in chunks:
             contexts, all_gen_kwargs, doc_to_visual, doc_id, task, split = zip(*chunk)
-            task = task[0]
-            split = split[0]
-            visual_list = [doc_to_visual[0](self.task_dict[task][split][ids]) for ids in doc_id]
+            visual_list = [
+                doc_to_visual[idx](self.task_dict[t][s][ids])
+                for idx, (ids, t, s) in enumerate(zip(doc_id, task, split))
+            ]
             gen_kwargs = all_gen_kwargs[0]
 
             # Set default until or update values from gen_kwargs if present
@@ -233,19 +233,17 @@ class Qwen2_5_VL(lmms):
                 processed_visuals = []
                 if visual_list[i] is not None:
                     for visual in visual_list[i]:
-                        if isinstance(visual, str) and visual.endswith((".mp4", ".avi", ".mov")):  # Video file
-                            vr = decord.VideoReader(visual)
-                            first_frame = vr[0].asnumpy()
-                            height, width = first_frame.shape[:2]
-                            # max_pixels = height * width
-                            processed_visuals.append(
-                                {
-                                    "type": "video",
-                                    "video": visual,
-                                    "max_pixels": self.max_pixels,
-                                    "min_pixels": self.min_pixels,
-                                }
-                            )
+                        if isinstance(visual, str) and visual.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):  # Video file
+                            video_ele = {
+                                "type": "video",
+                                "video": visual,
+                                "max_pixels": self.max_pixels,
+                                "min_pixels": self.min_pixels,
+                                "max_frames": self.max_num_frames,
+                            }
+                            if self.fps is not None:
+                                video_ele["fps"] = self.fps
+                            processed_visuals.append(video_ele)
                         elif isinstance(visual, Image.Image):  # Handle both single and multiple images
                             processed_visuals.append(
                                 {
@@ -288,25 +286,18 @@ class Qwen2_5_VL(lmms):
                 batched_messages.append(message)
 
             texts = self.processor.apply_chat_template(batched_messages, tokenize=False, add_generation_prompt=True)
-            image_inputs, video_inputs = process_vision_info(batched_messages)
-            if video_inputs is not None:
-                total_frames = video_inputs[0].shape[0]
-                indices = np.linspace(0, total_frames - 1, self.max_num_frames, dtype=int)
-                # Ensure unique indices if linspace produces duplicates for few frames
-                indices = np.unique(indices)
-                # Append the last frame index if not already included
-                if total_frames - 1 not in indices:
-                    indices = np.append(indices, total_frames - 1)
-                    indices = np.unique(indices)  # Ensure uniqueness again
-                video_inputs[0] = video_inputs[0][indices]
+            image_inputs, video_inputs, video_kwargs = process_vision_info(batched_messages, return_video_kwargs=True)
             padding_side = "left" if self.batch_size > 1 else "right"
+            extra_video_kwargs = video_kwargs if (video_inputs is not None and isinstance(video_kwargs, dict)) else {}
             inputs = self.processor(
                 text=texts,
                 images=image_inputs,
                 videos=video_inputs,
                 padding=True,
                 padding_side=padding_side,
+                do_resize=False,
                 return_tensors="pt",
+                **extra_video_kwargs,
             )
             if self.device_map == "auto":
                 inputs = inputs.to("cuda")
@@ -450,18 +441,17 @@ class Qwen2_5_VL(lmms):
                     processed_visuals = []
                     if visuals_list[i] is not None:
                         for visual in visuals_list[i]:
-                            if isinstance(visual, str) and visual.endswith((".mp4", ".avi", ".mov")):
-                                vr = decord.VideoReader(visual)
-                                first_frame = vr[0].asnumpy()
-                                height, width = first_frame.shape[:2]
-                                processed_visuals.append(
-                                    {
-                                        "type": "video",
-                                        "video": visual,
-                                        "max_pixels": self.max_pixels,
-                                        "min_pixels": self.min_pixels,
-                                    }
-                                )
+                            if isinstance(visual, str) and visual.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
+                                video_ele = {
+                                    "type": "video",
+                                    "video": visual,
+                                    "max_pixels": self.max_pixels,
+                                    "min_pixels": self.min_pixels,
+                                    "max_frames": self.max_num_frames,
+                                }
+                                if self.fps is not None:
+                                    video_ele["fps"] = self.fps
+                                processed_visuals.append(video_ele)
                             elif isinstance(visual, Image.Image):
                                 processed_visuals.append(
                                     {
@@ -504,21 +494,16 @@ class Qwen2_5_VL(lmms):
                     batched_messages.append(message)
 
                 texts = [self.processor.apply_chat_template(msg, tokenize=False, add_generation_prompt=True) for msg in batched_messages]
-                image_inputs, video_inputs = process_vision_info(batched_messages)
-                if video_inputs is not None:
-                    total_frames = video_inputs[0].shape[0]
-                    indices = np.linspace(0, total_frames - 1, self.max_num_frames, dtype=int)
-                    indices = np.unique(indices)
-                    if total_frames - 1 not in indices:
-                        indices = np.append(indices, total_frames - 1)
-                        indices = np.unique(indices)
-                    video_inputs[0] = video_inputs[0][indices]
+                image_inputs, video_inputs, video_kwargs = process_vision_info(batched_messages, return_video_kwargs=True)
+                extra_video_kwargs = video_kwargs if (video_inputs is not None and isinstance(video_kwargs, dict)) else {}
                 inputs = self.processor(
                     text=texts,
                     images=image_inputs,
                     videos=video_inputs,
                     padding=True,
+                    do_resize=False,
                     return_tensors="pt",
+                    **extra_video_kwargs,
                 )
 
                 if self.device_map == "auto":

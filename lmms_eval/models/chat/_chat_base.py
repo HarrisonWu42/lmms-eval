@@ -75,24 +75,25 @@ class ChatMixin:
         pbar = tqdm(total=len(requests), disable=(self.rank != 0), desc="Model Responding")
 
         for chunk in chunks:
-            ctx, doc_to_messages, all_gen_kwargs, doc_id, task, split = zip(*chunk)
-            task_name = task[0]
-            split_name = split[0]
-            gen_kwargs = dict(all_gen_kwargs[0])
+            ctxs, doc_to_messages_list, all_gen_kwargs, doc_ids, tasks, splits = zip(*chunk)
+            for idx in range(len(doc_ids)):
+                task_name = tasks[idx]
+                split_name = splits[idx]
+                gen_kwargs = dict(all_gen_kwargs[idx])
 
-            doc = self.task_dict[task_name][split_name][doc_id[0]]
-            raw_messages = doc_to_messages[0](doc)
-            chat_messages = ChatMessages(**{"messages": raw_messages})
+                doc = self.task_dict[task_name][split_name][doc_ids[idx]]
+                raw_messages = doc_to_messages_list[idx](doc)
+                chat_messages = ChatMessages(**{"messages": raw_messages})
 
-            try:
-                answer = self._infer_one(chat_messages, gen_kwargs)
-            except Exception as e:
-                eval_logger.error(f"Error in generating: {e}\n{traceback.format_exc()}")
-                answer = ""
+                try:
+                    answer = self._infer_one(chat_messages, gen_kwargs)
+                except Exception as e:
+                    eval_logger.error(f"Error in generating: {e}\n{traceback.format_exc()}")
+                    answer = ""
 
-            res.append(answer)
-            self.cache_hook.add_partial("generate_until", (ctx[0], gen_kwargs), answer)
-            pbar.update(1)
+                res.append(answer)
+                self.cache_hook.add_partial("generate_until", (ctxs[idx], gen_kwargs), answer)
+                pbar.update(1)
 
         res = re_ords.get_original(res)
         pbar.close()
