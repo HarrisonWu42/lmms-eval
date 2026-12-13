@@ -16,15 +16,20 @@ _MEDIA_FIELDS = (
     "pixel_values_videos",
     "video_grid_thw",
     "video_second_per_grid",
+    "second_per_grid_ts",
 )
 _TEXT_FIELDS = ("input_ids", "attention_mask", "token_type_ids")
 _AUDIO_FIELDS = ("input_features", "feature_attention_mask")
 
 
+class OmniBatchError(ValueError):
+    """An incompatibility for which a smaller generation group can be retried."""
+
+
 def collate_omni_inputs(rows: list[dict], pad_token_id: Optional[int]) -> dict:
     """Keep each processor's placeholder expansion and seconds/grid intact."""
     if not rows:
-        raise ValueError("Cannot collate an empty Omni batch")
+        raise OmniBatchError("Cannot collate an empty Omni batch")
     if len(rows) == 1:
         return dict(rows[0])
 
@@ -32,14 +37,14 @@ def collate_omni_inputs(rows: list[dict], pad_token_id: Optional[int]) -> dict:
     unsupported = keys.difference(_TEXT_FIELDS, _MEDIA_FIELDS, _AUDIO_FIELDS)
     if unsupported:
         # Let the caller split this group rather than discard unknown metadata.
-        raise ValueError(f"Unsupported Omni processor fields: {sorted(unsupported)}")
+        raise OmniBatchError(f"Unsupported Omni processor fields: {sorted(unsupported)}")
 
     ids = [row["input_ids"] for row in rows]
     if any(t.ndim != 2 or t.shape[0] != 1 for t in ids):
-        raise ValueError("Each Omni request must produce exactly one input row")
+        raise OmniBatchError("Each Omni request must produce exactly one input row")
     width = max(t.shape[1] for t in ids)
     if pad_token_id is None and any(t.shape[1] != width for t in ids):
-        raise ValueError("Missing pad token for variable-length prompts")
+        raise OmniBatchError("Missing pad token for variable-length prompts")
 
     batch = {}
     for key in _TEXT_FIELDS:
@@ -51,7 +56,7 @@ def collate_omni_inputs(rows: list[dict], pad_token_id: Optional[int]) -> dict:
             if key == "attention_mask" and values is None:
                 values = torch.ones_like(tokens)
             if values is None or values.shape != tokens.shape:
-                raise ValueError(f"Invalid {key} for a single Omni prompt")
+                raise OmniBatchError(f"Invalid {key} for a single Omni prompt")
             fill = (pad_token_id or 0) if key == "input_ids" else 0
             padded.append(F.pad(values, (width - tokens.shape[1], 0), value=fill))
         batch[key] = torch.cat(padded, dim=0)
@@ -61,21 +66,22 @@ def collate_omni_inputs(rows: list[dict], pad_token_id: Optional[int]) -> dict:
         if values:
             batch[key] = torch.cat(values, dim=0)
 
-    # Audio padding is on the RIGHT. Qwen3 produces different mel widths for
-    # different clips, while Qwen2.5 normally pads to a fixed length.
+    # Both families use per-request mel widths. Pad features and masks together on the right.
     audio_rows = [r for r in rows if r.get("input_features") is not None or r.get("feature_attention_mask") is not None]
     if audio_rows:
         for row in audio_rows:
-            features, mask = row["input_features"], row["feature_attention_mask"]
+            features, mask = row.get("input_features"), row.get("feature_attention_mask")
+            if features is None or mask is None:
+                raise OmniBatchError("Missing Omni mel features or frame mask")
             if features.ndim != 3 or mask.shape != (features.shape[0], features.shape[-1]):
-                raise ValueError("Omni mel features and frame mask disagree")
+                raise OmniBatchError("Omni mel features and frame mask disagree")
         frames = max(r["input_features"].shape[-1] for r in audio_rows)
         for key in _AUDIO_FIELDS:
             batch[key] = torch.cat([F.pad(r[key], (0, frames - r[key].shape[-1])) for r in audio_rows], dim=0)
     return batch
 
 
-def generate_omni_rows(rows, generate, *, isolate_audio=False):
+def generate_omni_rows(rows, generate, *, isolate_audio=False, separate_visuals=False):
     """Generate compatible rows together. None slots are retried by the single-item path.
 
     The caller groups by generation kwargs and processes one bounded chunk.
@@ -90,17 +96,29 @@ def generate_omni_rows(rows, generate, *, isolate_audio=False):
         # Transformers 4.57.3 Qwen3 audio attention packs all clips together.
         # Only FA2 consumes its sequence boundaries; eager/SDPA can leak audio.
         isolated = isolate_audio and inputs.get("input_features") is not None
-        groups[embedded_audio, index if isolated else None].append(index)
+        visual = None
+        if separate_visuals:
+            visual = (inputs.get("image_grid_thw") is not None, inputs.get("video_grid_thw") is not None)
+        groups[embedded_audio, index if isolated else None, visual].append(index)
 
-    pending = [(indices, embedded) for (embedded, _), indices in reversed(groups.items())]
+    pending = [(indices, embedded) for (embedded, _, _), indices in reversed(groups.items())]
     while pending:
         indices, embedded_audio = pending.pop()
         try:
             answers = generate([rows[i][0] for i in indices], embedded_audio)
             if len(answers) != len(indices):
-                raise ValueError(f"Expected {len(indices)} Omni answers, got {len(answers)}")
-        except Exception as exc:
+                raise OmniBatchError(f"Expected {len(indices)} Omni answers, got {len(answers)}")
+        except (torch.OutOfMemoryError, OmniBatchError) as exc:
             eval_logger.warning("Omni generation failed for {} row(s): {}", len(indices), exc)
+        except (ValueError, RuntimeError, TypeError) as exc:
+            # A model exception does not identify the offending row. Isolate
+            # it once on the prepared inputs, without decoding media again.
+            eval_logger.error("Omni model failed for {} row(s): {}", len(indices), exc)
+            if len(indices) == 1:
+                results[indices[0]] = ""
+            else:
+                pending.extend(([i], embedded_audio) for i in reversed(indices))
+            continue
         else:
             for i, answer in zip(indices, answers):
                 results[i] = answer

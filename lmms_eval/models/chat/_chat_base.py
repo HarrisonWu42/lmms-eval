@@ -95,6 +95,8 @@ class ChatMixin:
                 if answer is None:
                     try:
                         answer = self._infer_one(conversations[idx], gen_kwargs)
+                    except getattr(self, "_fatal_inference_errors", ()):
+                        raise
                     except Exception as e:
                         eval_logger.error(f"Error in generating: {e}\n{traceback.format_exc()}")
                         answer = ""

@@ -54,14 +54,16 @@ For text answers, both `simple` and `chat` support `--batch_size 2` or higher
 with `qwen2_5_omni` and `qwen3_omni`. The adapters process each conversation
 at its own sampled video FPS, left-pad text, right-pad audio frames and
 call `generate()` once per compatible group. The batch size is an upper bound.
-Generation settings and embedded-audio modes must match. A failed group is
-split for retry. Use `--batch_size 1` for single-request latency comparisons.
+Generation settings and embedded-audio modes must match. Only out-of-memory errors, incompatible batches and incorrect answer counts
+trigger bisection. Unclassified model failures fall back to one call per prepared row. Use `--batch_size 1` for single-request latency comparisons.
 
 For Qwen3-Omni, use FlashAttention 2 on the audio tower to batch audio inputs.
 With Transformers 4.57.3, eager and SDPA can mix packed audio across examples.
 The adapter isolates audio requests on other or unknown backends. This guard
-does not prevent batching silent video, images or text. Multiple videos in one
-conversation still share a scalar FPS. Task-specific single-item requirements
+does not prevent batching silent video, images or text. Each video keeps its sampled FPS, including multiple videos
+in one conversation. Audio is not truncated unless `max_audio_seconds` is set.
+The default `context_policy=warn` reports expanded prompt plus generation budget
+overflow. Use `context_policy=error` for a strict check before generation. Task-specific single-item requirements
 remain in force for WorldSense, Video-MME, Daily-Omni, OmniVideoBench and
 LVOmniBench.
 

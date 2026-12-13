@@ -8,6 +8,7 @@ import shutil
 from loguru import logger as eval_logger
 from tqdm import tqdm
 
+from lmms_eval.models.model_utils.qwen_omni_preprocess import require_greedy_generation
 from lmms_eval.tasks.omnispeed_vlmevalkit_worldsense import utils
 
 __all__ = ["OfficialWorldSense", "wrap_model_class", "main"]
@@ -48,7 +49,7 @@ class OfficialWorldSense:
         kwargs["use_audio_in_video"] = media_mode != "frames_audio"
         video_kwargs = {key: kwargs[arg] for key, arg in (
             ("fps", "fps"), ("max_frames", "max_num_frames"),
-            ("max_pixels", "max_pixels"), ("min_pixels", "min_pixels"),
+            ("max_pixels", "max_pixels"), ("min_pixels", "min_pixels"), ("total_pixels", "total_pixels"),
         ) if kwargs.get(arg) is not None}
         super().__init__(*args, **kwargs)
         self.use_audio_in_video = media_mode != "frames_audio"
@@ -65,8 +66,7 @@ class OfficialWorldSense:
             context, second, third, doc_id, task, split = request.args
             generation = second if isinstance(second, dict) else third
             doc_to_messages = None if isinstance(second, dict) else second
-            if generation.get("do_sample", False) is not False or generation.get("temperature", 0) != 0 or generation.get("num_beams", 1) != 1:
-                raise ValueError("WorldSense requires greedy generation (do_sample=False, temperature=0, num_beams=1)")
+            require_greedy_generation(generation, "WorldSense")
             try:
                 doc = self.task_dict[task][split][doc_id]
                 if doc_to_messages is None or self.media_mode is not None or self.frame_num is not None:

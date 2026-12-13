@@ -137,3 +137,29 @@ def check(module, model, q3, audio):
 def test_cached_omni_generation_matches_single_rows(q3, audio):
     with torch.random.fork_rng(devices=[]):
         check(omni_batch, model_for(q3), q3, audio)
+
+
+@pytest.mark.parametrize("q3", [False, True], ids=["qwen2_5_omni", "qwen3_omni"])
+@pytest.mark.parametrize("embedded", [False, True], ids=["standalone", "av"])
+def test_omni_thinker_backward_with_frozen_encoders(q3, embedded):
+    """Check training with tiny real HF Thinkers and the same masks as evaluation."""
+    with torch.random.fork_rng(devices=[]):
+        thinker = model_for(q3).thinker.train()
+        for encoder in (thinker.audio_tower, thinker.visual):
+            encoder.requires_grad_(False)
+        inputs = row(q3, 0, True)
+        if not embedded:
+            for key in ("video_grid_thw", "video_second_per_grid", "pixel_values_videos"):
+                inputs.pop(key)
+            ids = inputs["input_ids"]
+            inputs["input_ids"] = ids[(ids != 5) & (ids != 6) & (ids != 7)].unsqueeze(0)
+            inputs["attention_mask"] = torch.ones_like(inputs["input_ids"])
+        batch = omni_batch.collate_omni_inputs([inputs], 0)
+        labels = batch["input_ids"].clone()
+        labels[:, :-3] = -100
+        out = thinker(**batch, use_audio_in_video=embedded, labels=labels, use_cache=False)
+        assert torch.isfinite(out.loss)
+        out.loss.backward()
+        assert all(p.grad is None for enc in (thinker.audio_tower, thinker.visual) for p in enc.parameters())
+        grads = [p.grad for p in thinker.model.parameters() if p.grad is not None]
+        assert grads and all(torch.isfinite(g).all() for g in grads) and any(g.abs().sum() > 0 for g in grads)

@@ -5,7 +5,8 @@ from pathlib import Path
 from loguru import logger as eval_logger
 from tqdm import tqdm
 
-from lmms_eval.models.model_utils.qwen25_audio import check_audio_budget, process_task_inputs
+from lmms_eval.models.model_utils.qwen25_audio import move_task_inputs, process_task_inputs
+from lmms_eval.models.model_utils.qwen_omni_preprocess import extract_media
 from lmms_eval.tasks.omnispeed_daily_omni import utils
 
 
@@ -15,32 +16,18 @@ def generate_answer(model, processor, conversation, max_new_tokens, qwen3=False)
     from qwen_omni_utils import process_mm_info
 
     text = processor.apply_chat_template(conversation, add_generation_prompt=True, tokenize=False)
-    try:
-        media = process_mm_info(conversation, use_audio_in_video=False, return_video_kwargs=True)
-    except TypeError:
-        media = process_mm_info(conversation, use_audio_in_video=False)
+    media = extract_media(
+        process_mm_info, conversation, patch_size=getattr(getattr(processor, "image_processor", None), "patch_size", None),
+        use_audio_in_video=False, return_video_kwargs=True,
+    )
     audios, images, videos = media[:3]
     video_kwargs = media[3] if len(media) == 4 else {}
-    processor_kwargs = {}
-    raw_fps = video_kwargs.get("fps")
-    if videos is not None and len(videos) and raw_fps is not None:
-        # Both installed Omni processors expect a scalar and broadcast it per video.
-        fps_values = raw_fps if isinstance(raw_fps, (list, tuple)) else [raw_fps]
-        if fps_values:
-            processor_kwargs["fps"] = float(fps_values[0])
     inputs = process_task_inputs(
         processor, not qwen3,
         text=text, audio=audios, images=images, videos=videos,
-        use_audio_in_video=False, **processor_kwargs,
+        use_audio_in_video=False, fps=video_kwargs.get("fps"),
     )
-    if not qwen3 and "input_features" in inputs:
-        check_audio_budget(model, inputs["input_ids"].shape[-1], max_new_tokens)
-    for key, value in list(inputs.items()):
-        if isinstance(value, torch.Tensor):
-            if value.is_floating_point() and (qwen3 or key != "video_second_per_grid"):
-                inputs[key] = value.to(device=model.device, dtype=model.dtype)
-            else:
-                inputs[key] = value.to(device=model.device)
+    inputs = move_task_inputs(inputs, model, not qwen3, max_new_tokens)
     generation = (
         {"thinker_max_new_tokens": max_new_tokens, "thinker_do_sample": False,
          "thinker_num_beams": 1, "thinker_return_dict_in_generate": True,

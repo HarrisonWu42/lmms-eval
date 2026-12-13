@@ -215,7 +215,9 @@ def test_generation_call_preserves_sampling_and_talker():
     inputs = Inputs()
     output, audio = model.generate_model_response(core, inputs, True)
     assert output is tensor and audio is speech
-    assert inputs.moves == ["cpu", torch.bfloat16]
+    # Never cast the entire BatchFeature, which also contains FP32 timing.
+    assert not inputs.moves
+    assert calls[0]["input_ids"].device.type == "cpu" and calls[0]["input_ids"].dtype == torch.long
     assert set(calls[0]) == {"input_ids", "use_audio_in_video", "max_new_tokens", "temperature", "do_sample"}
     assert {key: calls[0][key] for key in utils.GENERATION} == utils.GENERATION
     assert calls[0]["use_audio_in_video"] is True
@@ -558,7 +560,9 @@ def test_official_generation_and_seed_oracle(official):
     for generate in [model.generate_model_response, official["generate_model_response"]]:
         inputs = Inputs()
         assert generate(core, inputs, True) == ("text", "audio")
-        assert inputs.moves == ["cpu", torch.bfloat16]
+        # Never cast the entire BatchFeature, which also contains FP32 timing.
+    assert not inputs.moves
+    assert calls[0]["input_ids"].device.type == "cpu" and calls[0]["input_ids"].dtype == torch.long
     assert calls[0].keys() == calls[1].keys()
     for key in calls[0]:
         assert torch.equal(calls[0][key], calls[1][key]) if key == "input_ids" else calls[0][key] == calls[1][key]

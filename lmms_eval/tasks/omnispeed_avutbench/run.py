@@ -28,6 +28,8 @@ class OfficialFailurePolicy:
     """Keep batched execution and retain every failed question in the denominator."""
 
     _use_seats_video = False
+    # Released Gemini clips may have no track. Probe before enabling AV for each request.
+    _allow_silent_video = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

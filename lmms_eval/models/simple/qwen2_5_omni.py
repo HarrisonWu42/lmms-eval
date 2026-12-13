@@ -2,9 +2,7 @@ import json
 import os
 import shutil
 import subprocess
-from functools import lru_cache
 from typing import List, Optional, Tuple, Union
-from urllib.parse import unquote, urlparse
 
 import librosa
 import numpy as np
@@ -18,9 +16,28 @@ from lmms_eval import utils
 from lmms_eval.api.instance import Instance
 from lmms_eval.api.model import lmms
 from lmms_eval.api.registry import register_model
-from lmms_eval.models.model_utils.media_encoder import encode_image_to_base64
-from lmms_eval.models.model_utils.omni_batch import collate_omni_inputs, generate_omni_rows
-from lmms_eval.models.model_utils.qwen25_audio import check_audio_budget, process_qwen25_row, qwen25_av_chunks
+from lmms_eval.models.model_utils.load_video import read_video
+from lmms_eval.models.model_utils.omni_batch import OmniBatchError, collate_omni_inputs, generate_omni_rows
+from lmms_eval.models.model_utils.qwen25_audio import process_qwen25_row, qwen25_av_chunks
+from lmms_eval.models.model_utils.qwen_omni_preprocess import (
+    ContextLengthExceededError,
+    audio_clips,
+    call_omni_processor,
+    compute_sampled_fps,
+    extract_media,
+    get_image_patch_size,
+    is_video_path,
+    move_inputs_to_device,
+    normalize_audio_waveform,
+    normalize_optional_float,
+    normalize_use_audio_in_video,
+    normalize_video_fps_list,
+    prepare_custom_video_tensor,
+    probe_video_duration,
+    resolve_use_audio_in_video,
+    strip_file_scheme,
+    warn_if_long_context_or_eager,
+)
 
 try:
     from qwen_omni_utils import process_mm_info
@@ -33,7 +50,7 @@ _AUDIO_STREAM_CACHE: dict[tuple[str, Optional[int], Optional[int]], bool] = {}
 
 def _has_audio_stream(video_path: str) -> bool:
     """Probe each file version once without retaining decoder handles."""
-    video_path = os.fspath(video_path)
+    video_path = strip_file_scheme(os.fspath(video_path))
     stat = os.stat(video_path) if os.path.isfile(video_path) else None
     cache_key = (video_path, stat.st_size if stat else None, stat.st_mtime_ns if stat else None)
     if cache_key in _AUDIO_STREAM_CACHE:
@@ -69,78 +86,26 @@ def _has_audio_stream(video_path: str) -> bool:
     return has_audio
 
 
-@lru_cache(maxsize=1)
-def _log_separate_audio_override():
-    eval_logger.info("Explicit audio input overrides use_audio_in_video=True to avoid ingesting the audio twice")
+def _inclusive_video_end(path, end):
+    """Map [start, end) to the last PTS before end, including torchvision fallback."""
+    from fractions import Fraction
+    from math import ceil
 
+    # TorchCodec/decord include floor(end * FPS). Torchvision also includes
+    # its end, but rounds UP to a stream tick, cancelling a float nextafter.
+    if isinstance(path, str):
+        local = path.removeprefix("file://")
+        if os.path.isfile(local):
+            try:
+                import av
 
-@lru_cache(maxsize=256)
-def _log_silent_video_fallback(video_path):
-    eval_logger.warning(
-        "Video {} has no audio stream; falling back to use_audio_in_video=False to avoid qwen_omni_utils AssertionError",
-        video_path,
-    )
-
-
-def _resolve_use_audio_in_video(hf_messages, use_audio_in_video: Optional[bool]) -> bool:
-    """Prefer separate audio; embedded audio requires every local video to have it."""
-    parts = [part for message in hf_messages for part in message.get("content", []) if isinstance(part, dict)]
-    if any(part.get("type") == "audio" for part in parts):
-        if use_audio_in_video is True:
-            _log_separate_audio_override()
-        return False
-    if use_audio_in_video is False:
-        return False
-    video_parts = [part for part in parts if part.get("type") == "video"]
-    has_probed_audio = False
-    has_remote_video = False
-    for part in video_parts:
-        path = part.get("video", part.get("url"))
-        if not isinstance(path, (str, os.PathLike)):
-            if use_audio_in_video is True:
-                eval_logger.warning("Decoded frame list has no embedded audio stream; falling back to use_audio_in_video=False")
-            return False
-        path = os.fspath(path)
-        parsed = urlparse(path)
-        if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-            path = unquote(parsed.path)
-        elif parsed.scheme:
-            has_remote_video = True
-            continue  # Remote URLs cannot be probed locally.
-        if not _has_audio_stream(path):
-            _log_silent_video_fallback(path)
-            return False
-        has_probed_audio = True
-    return has_probed_audio or (use_audio_in_video is True and has_remote_video)
-
-
-def _extract_mm_info(process_mm_info_fn, conversation, use_audio_in_video):
-    """Retain sampled video metadata, supporting older utilities."""
-    try:
-        result = process_mm_info_fn(conversation, use_audio_in_video=use_audio_in_video, return_video_kwargs=True)
-    except TypeError:
-        result = process_mm_info_fn(conversation, use_audio_in_video=use_audio_in_video)
-    if len(result) == 4:
-        audios, images, videos, video_kwargs = result
-        return audios, images, videos, video_kwargs or {}
-    audios, images, videos = result
-    return audios, images, videos, {}
-
-
-def _processor_video_fps(video_kwargs, videos, fallback_fps, *, scalar_only: bool):
-    """Adapt sampled FPS to the processor's scalar or per-video contract."""
-    if videos is None or len(videos) == 0:
-        return None
-    raw_fps = video_kwargs.get("fps", fallback_fps)
-    if isinstance(raw_fps, (list, tuple)):
-        if not raw_fps or not all(isinstance(value, (int, float)) and value > 0 for value in raw_fps):
-            return None
-        if scalar_only and len(set(raw_fps)) > 1:
-            eval_logger.warning("This Omni processor accepts scalar FPS only; using the first of differing video FPS values: {}", raw_fps)
-        if not scalar_only and len(raw_fps) == len(videos):
-            return [float(value) for value in raw_fps]
-        return float(raw_fps[0])
-    return float(raw_fps) if isinstance(raw_fps, (int, float)) and raw_fps > 0 else None
+                with av.open(local) as container:
+                    tick = container.streams.video[0].time_base
+                if tick:
+                    return (ceil(Fraction(str(end)) / tick) - 1) * tick
+            except (ImportError, OSError, ValueError, IndexError) as exc:
+                eval_logger.warning(f"Cannot probe video time base for {local}: {exc}. Using a float end bound.")
+    return np.nextafter(float(end), -np.inf)
 
 
 def _decode_generated_text(processor, cont, input_ids):
@@ -154,33 +119,17 @@ def _decode_generated_text(processor, cont, input_ids):
     if input_ids.ndim == 1:
         input_ids = input_ids.unsqueeze(0)
     if cont.shape[0] != input_ids.shape[0]:
-        raise ValueError(f"Expected {input_ids.shape[0]} generated rows, got {cont.shape[0]}")
+        raise OmniBatchError(f"Expected {input_ids.shape[0]} generated rows, got {cont.shape[0]}")
     generated_ids = []
     prefix_matches = []
     for in_ids, out_ids in zip(input_ids, cont):
-        has_prefix = len(out_ids) >= len(in_ids) and torch.equal(out_ids[: len(in_ids)], in_ids)
+        has_prefix = len(out_ids) >= len(in_ids) and torch.equal(out_ids[: len(in_ids)], in_ids.to(out_ids.device))
         generated_ids.append(out_ids[len(in_ids) :] if has_prefix else out_ids)
         prefix_matches.append(has_prefix)
     decoded = processor.batch_decode(generated_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
     if len(decoded) != len(generated_ids):
-        raise ValueError("Omni decoder returned the wrong number of rows")
+        raise OmniBatchError("Omni decoder returned the wrong number of rows")
     return [text.strip() if has_prefix else text.split("assistant\n")[-1].strip() for text, has_prefix in zip(decoded, prefix_matches)]
-
-
-def _normalize_use_audio_in_video(value):
-    if isinstance(value, bool) or value is None:
-        return value
-    if isinstance(value, int) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes"}:
-            return True
-        if normalized in {"false", "0", "no"}:
-            return False
-        if normalized in {"none", "auto"}:
-            return None
-    raise ValueError(f"Invalid use_audio_in_video value: {value!r}")
 
 
 def _media_kwargs(fps, max_num_frames, max_pixels, min_pixels, total_pixels=None):
@@ -191,97 +140,354 @@ def _media_kwargs(fps, max_num_frames, max_pixels, min_pixels, total_pixels=None
 
 
 def _generation_kwargs(gen_kwargs):
-    gen_kwargs = dict(gen_kwargs)
-    raw_do_sample = gen_kwargs.get("do_sample")
-    if raw_do_sample is not None:
-        do_sample = bool(raw_do_sample)
-    else:
-        temperature = gen_kwargs.get("temperature")
-        do_sample = bool(temperature is not None and temperature > 0)
-    max_new_tokens = gen_kwargs.get("max_new_tokens", 4096)
+    """Use the same generation limit for the Thinker and per-request context checks."""
+    limit = next((gen_kwargs[k] for k in ("thinker_max_new_tokens", "max_new_tokens", "max_gen_toks")
+                  if gen_kwargs.get(k) is not None), 4096)
+
+    def effective(name, default=None):
+        return next((gen_kwargs[key] for key in ("thinker_" + name, name) if gen_kwargs.get(key) is not None), default)
+
+    # Reject invalid shared options once, before decoding media or retrying any rows.
+    beams = effective("num_beams", 1)
+    if limit <= 0 or beams <= 0:
+        raise ValueError("Omni max_new_tokens and num_beams must be positive")
+    if effective("num_return_sequences", 1) != 1:
+        raise ValueError("Omni evaluation requires one answer per request")
+    temperature = effective("temperature")
+    sampling = effective("do_sample")
+    do_sample = bool(sampling) if sampling is not None else bool(temperature and temperature > 0)
     result = {
-        "do_sample": do_sample,
-        "thinker_do_sample": do_sample,
-        "max_new_tokens": max_new_tokens,
-        "thinker_max_new_tokens": max_new_tokens,
-        "num_beams": gen_kwargs.get("num_beams", 1),
+        "max_new_tokens": limit, "thinker_max_new_tokens": limit,
+        "do_sample": do_sample, "thinker_do_sample": do_sample,
+        "num_beams": beams,
     }
     if do_sample:
-        result.update({key: gen_kwargs[key] for key in ("temperature", "top_p", "top_k") if gen_kwargs.get(key) is not None})
+        for key in ("temperature", "top_p", "top_k"):
+            if effective(key) is not None:
+                result[key] = effective(key)
+    for key, value in gen_kwargs.items():
+        if not do_sample and key in ("thinker_temperature", "thinker_top_p", "thinker_top_k"):
+            continue
+        if key.startswith("thinker_") and value is not None:
+            result[key] = value
     return result
 
 
-def _prepare_inputs(inputs, device, dtype):
-    """Move tensors while preserving integer token IDs, masks and grid metadata."""
-    return {
-        key: value.to(device=device, dtype=dtype) if key != "video_second_per_grid" and hasattr(value, "is_floating_point") and value.is_floating_point()
-        else value.to(device=device) if hasattr(value, "to") else value
-        for key, value in inputs.items()
-    }
-
-
 class QwenOmniGeneration:
-    """Shared text generation for both Qwen Omni adapters and both request APIs."""
+    """Shared per-request preprocessing and bounded generation for Simple and Chat."""
 
+    _fatal_inference_errors = (ContextLengthExceededError,)
     _qwen3_omni = False
+    _allow_silent_video = False
+    context_policy = "warn"
+    max_audio_seconds = None
+    use_custom_video_loader = False
+
+    def _check_if_video_has_audio(self, path):
+        return _has_audio_stream(path)
+
+    def resample_audio(self, audio, current_sample_rate):
+        return normalize_audio_waveform(audio, int(current_sample_rate), logger=eval_logger)
+
+    def _decode_audio(self, audio_obj) -> dict:
+        """Decode an AudioDecoder object or audio dict to a standard dict format."""
+        if isinstance(audio_obj, dict) and "array" in audio_obj and "sampling_rate" in audio_obj:
+            return audio_obj
+
+        type_name = type(audio_obj).__name__
+        if type_name != "AudioDecoder":
+            raise ValueError(f"Unknown audio type: {type(audio_obj)}")
+
+        try:
+            return self._decode_audio_decoder(audio_obj)
+        except Exception as e:
+            raise ValueError(f"Failed to decode AudioDecoder object: {e}") from e
+
+    def _decode_audio_decoder(self, audio_obj) -> dict:
+        """Extract audio array and sampling rate from AudioDecoder object."""
+        if hasattr(audio_obj, "get_all_samples"):
+            decoded_audio = audio_obj.get_all_samples()
+            audio_array = self._extract_audio_array(decoded_audio)
+            sampling_rate = self._extract_sampling_rate(decoded_audio, audio_obj)
+            return {"array": audio_array, "sampling_rate": sampling_rate}
+
+        if hasattr(audio_obj, "decode"):
+            decoded_audio = audio_obj.decode()
+            if isinstance(decoded_audio, dict):
+                return decoded_audio
+            if hasattr(decoded_audio, "array") and hasattr(decoded_audio, "sampling_rate"):
+                return {
+                    "array": decoded_audio.array,
+                    "sampling_rate": decoded_audio.sampling_rate,
+                }
+
+        if hasattr(audio_obj, "__call__"):
+            decoded_audio = audio_obj()
+            if isinstance(decoded_audio, dict):
+                return decoded_audio
+            if hasattr(decoded_audio, "array") and hasattr(decoded_audio, "sampling_rate"):
+                return {
+                    "array": decoded_audio.array,
+                    "sampling_rate": decoded_audio.sampling_rate,
+                }
+
+        if hasattr(audio_obj, "array") and hasattr(audio_obj, "sampling_rate"):
+            return {"array": audio_obj.array, "sampling_rate": audio_obj.sampling_rate}
+
+        raise ValueError("Could not decode AudioDecoder object")
+
+    def _extract_audio_array(self, decoded_audio):
+        """Extract audio array from decoded audio object."""
+        if hasattr(decoded_audio, "samples"):
+            audio_array = decoded_audio.samples
+        elif hasattr(decoded_audio, "array"):
+            audio_array = decoded_audio.array
+        elif hasattr(decoded_audio, "data"):
+            audio_array = decoded_audio.data
+        else:
+            audio_array = decoded_audio
+
+        # Convert tensor to numpy if needed
+        if hasattr(audio_array, "cpu") and hasattr(audio_array, "numpy"):
+            return audio_array.cpu().numpy()
+        if hasattr(audio_array, "detach"):
+            return audio_array.detach().cpu().numpy()
+        if type(audio_array).__name__ == "Tensor":
+            try:
+                return audio_array.cpu().numpy()
+            except Exception:
+                return np.array(audio_array)
+        return audio_array
+
+    def _extract_sampling_rate(self, decoded_audio, audio_obj) -> int:
+        """Extract sampling rate from decoded audio or audio object."""
+        if hasattr(decoded_audio, "sample_rate"):
+            return decoded_audio.sample_rate
+        if hasattr(decoded_audio, "sampling_rate"):
+            return decoded_audio.sampling_rate
+        if hasattr(audio_obj, "metadata") and audio_obj.metadata:
+            if hasattr(audio_obj.metadata, "sample_rate"):
+                return audio_obj.metadata.sample_rate
+            if isinstance(audio_obj.metadata, dict) and "sample_rate" in audio_obj.metadata:
+                return audio_obj.metadata["sample_rate"]
+        if hasattr(audio_obj, "_desired_sample_rate") and audio_obj._desired_sample_rate:
+            return audio_obj._desired_sample_rate
+        return 16000  # default
+
+    def _normalize_doc_visuals(self, raw_visuals) -> list:
+        if raw_visuals is None:
+            return []
+        if isinstance(raw_visuals, (list, tuple)):
+            items = []
+            for v in raw_visuals:
+                if v is None:
+                    continue
+                if isinstance(v, (list, tuple)):
+                    items.extend(x for x in v if x is not None)
+                else:
+                    items.append(v)
+            return items
+        return [raw_visuals]
+
+    def _simple_messages(self, request):
+        context, _, doc_to_visual, doc_id, task, split = request
+        items = self._normalize_doc_visuals(doc_to_visual(self.task_dict[task][split][doc_id]))
+        system = self.system_prompt
+        if items and isinstance(items[0], dict):
+            system = items[0].get("system_prompt", system)
+        content = []
+        for item in items:
+            if is_video_path(item) or (isinstance(item, dict) and any(k in item for k in ("video", "video_start", "video_end"))):
+                content.append({"type": "video", "video": item, **self.video_kwargs})
+            elif isinstance(item, str):
+                content.append({"type": "audio", "audio": item})
+            elif isinstance(item, Image.Image):
+                content.append({"type": "image", "image": item, **self.image_kwargs})
+            elif isinstance(item, dict) or type(item).__name__ == "AudioDecoder":
+                content.append({"type": "audio", "audio": item})
+            else:
+                raise ValueError(f"Unknown visual type: {type(item)}")
+        content.append({"type": "text", "text": context})
+        return [{"role": "system", "content": [{"type": "text", "text": system}]},
+                {"role": "user", "content": content}]
+
+    def _custom_media(self, parts, process_media, embedded, patch_size):
+        """Sample video once. Read embedded audio from the original file in message order."""
+        audios, videos, rates = [], [], []
+        images = [p for p in parts if p["type"] == "image"]
+        if images:
+            _, images, *_ = extract_media(process_media, [{"role": "user", "content": images}], patch_size=patch_size,
+                                        use_audio_in_video=False, return_video_kwargs=True)
+        for part in parts:
+            if part["type"] == "audio":
+                audio = part["audio"]
+                if isinstance(audio, str):
+                    from qwen_omni_utils import process_audio_info
+
+                    audio = process_audio_info([{"role": "user", "content": [part]}], use_audio_in_video=False)[0]
+                audios.append(audio)
+            if part["type"] != "video":
+                continue
+            path = strip_file_scheme(part["video"])
+            cap = int(part.get("max_frames") or self.max_num_frames or (128 if self._qwen3_omni else 768))
+            frames = read_video(path, num_frm=max(2, cap // 2 * 2), fps=part.get("fps"))
+            duration = probe_video_duration(path)
+            if not duration:
+                eval_logger.warning("Could not determine duration for {}, using fallback FPS", path)
+            rates.append(compute_sampled_fps(len(frames), duration, fallback_fps=part.get("fps")))
+            budgets = {k: part[k] for k in ("min_pixels", "max_pixels", "total_pixels") if k in part}
+            videos.append(prepare_custom_video_tensor(frames, patch_size=patch_size, **budgets))
+            if embedded:
+                wave, _ = librosa.load(path, sr=16000)
+                audios.append(wave)
+        return audios or None, images or None, videos, rates
 
     def _prepare_omni_row(self, messages, process_media):
-        # Each conversation expands its own placeholders at its sampled FPS.
-        embedded = _resolve_use_audio_in_video(messages, self.use_audio_in_video)
-        text = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-        audios, images, videos, metadata = _extract_mm_info(process_media, messages, embedded)
-        fps = _processor_video_fps(metadata, videos, self.video_kwargs.get("fps", self.fps), scalar_only=True)
-        inputs = self.processor(
-            text=text,
-            audio=audios,
-            images=images,
-            videos=videos,
-            return_tensors="pt",
-            padding=True,
-            use_audio_in_video=embedded,
-            **({"fps": fps} if fps is not None else {}),
+        parts = [p for msg in messages if isinstance(msg["content"], list) for p in msg["content"]]
+        # doc_to_visual may wrap a sliced video as the Chat content URL.
+        for part in parts:
+            if part["type"] == "video" and isinstance(part["video"], dict):
+                clip = part["video"]
+                path = clip.get("video") or clip.get("url") or clip.get("path")
+                if not path:
+                    raise ValueError("Video clip missing path")
+                keys = ("video_start", "video_end", "fps", "min_frames", "max_frames", "min_pixels", "max_pixels", "total_pixels")
+                part.update({k: clip[k] for k in keys if clip.get(k) is not None})
+                part["video"] = path
+        clips = [p for p in parts if p["type"] == "audio"]
+        for part in clips:
+            value = part["audio"]
+            if isinstance(value, dict) or type(value).__name__ == "AudioDecoder":
+                audio = self._decode_audio(value)
+                part["audio"] = self.resample_audio(audio["array"], audio["sampling_rate"])
+
+        video_parts = [p for p in parts if p["type"] == "video"]
+        sources = [p["video"] for p in video_parts]
+        setting = self.use_audio_in_video
+        if setting is None and clips:
+            setting = False
+        elif setting is True and self._allow_silent_video:
+            setting = None
+        embedded = resolve_use_audio_in_video(
+            setting, sources, has_audio_fn=self._check_if_video_has_audio, logger=eval_logger,
         )
+        if self._allow_silent_video and self.use_audio_in_video and sources and not embedded:
+            eval_logger.warning("Silent video in request, disabling embedded audio for this request only")
+        text = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
+        patch_size = get_image_patch_size(self.processor, default=16 if self._qwen3_omni else 14)
+        for part in video_parts:
+            start = float(part.get("video_start") or 0)
+            end = part.get("video_end")
+            if not np.isfinite(start) or start < 0 or (end is not None and (not np.isfinite(end) or end <= start)):
+                raise ValueError(f"Invalid video interval [{start}, {end})")
+        custom = self.use_custom_video_loader and not any(
+            "video_start" in p or "video_end" in p for p in video_parts
+        )
+        if video_parts and custom:
+            audios, images, videos, rates = self._custom_media(parts, process_media, embedded, patch_size)
+        else:
+            if any(p.get("video_end") is not None for p in video_parts):
+                # qwen-omni-utils 0.0.9 includes end_frame on TorchCodec and decord.
+                # Keep the original [start, end) interval for all audio sources.
+                from qwen_omni_utils import process_audio_info, process_vision_info
+
+                audios = process_audio_info(messages, use_audio_in_video=embedded)
+                vision = [dict(p) for p in parts if p["type"] in ("image", "video")]
+                for part in vision:
+                    if part.get("video_end") is not None:
+                        part["video_end"] = _inclusive_video_end(part["video"], part["video_end"])
+                images, videos, *metadata = extract_media(
+                    process_vision_info, [{"role": "user", "content": vision}], patch_size=patch_size, return_video_kwargs=True,
+                )
+            else:
+                audios, images, videos, *metadata = extract_media(
+                    process_media, messages, patch_size=patch_size, use_audio_in_video=embedded, return_video_kwargs=True,
+                )
+            rates = normalize_video_fps_list(metadata[0] if metadata else {})
+            if len(videos or []) != len(video_parts):
+                raise ValueError("Decoded video count differs from the request")
+            if video_parts and len(rates) != len(video_parts):
+                if embedded or (metadata and metadata[0] and "fps" in metadata[0]):
+                    raise ValueError(f"Expected a valid sampled fps per video, got {rates}")
+                eval_logger.warning("Missing sampled FPS, using explicit FPS or processor defaults")
+                rates = [p.get("fps") for p in video_parts] if all(p.get("fps") for p in video_parts) else []
+        audio_sources = [p["type"] for p in parts if p["type"] == "audio" or (embedded and p["type"] == "video")]
+        audios = audio_clips(audios) or None
+        if len(audios or []) != len(audio_sources):
+            raise ValueError(f"Expected {len(audio_sources)} audio clips, got {len(audios or [])}")
+        if self._qwen3_omni:
+            if len(audio_sources) > 1 and self._audio_backend() != "flash_attention_2":
+                eval_logger.warning("Qwen3 non-FA2 may mix audio across clips in one conversation")
+            inputs = call_omni_processor(
+                self.processor, text=text, audios=audios, images=images, videos=videos,
+                use_audio_in_video=embedded, video_fps_list=rates, max_audio_seconds=self.max_audio_seconds,
+                is_qwen3=True, logger=eval_logger,
+            )
+        else:
+            inputs = process_qwen25_row(
+                self.processor, text, audios, images, videos, embedded, audio_sources, rates,
+                config=getattr(getattr(self.model, "thinker", None), "config", None), max_audio_seconds=self.max_audio_seconds,
+            )
         return inputs, embedded
 
-    def _generate_omni(self, rows, embedded, gen_kwargs):
-        inputs = collate_omni_inputs(rows, self.tokenizer.pad_token_id)
-        device = "cuda" if self.device_map == "auto" else self.model.device
-        inputs = _prepare_inputs(inputs, device, self.model.dtype)
+    def _audio_backend(self):
+        tower = getattr(getattr(self.model, "thinker", self.model), "audio_tower", None)
+        return getattr(getattr(tower, "config", None), "_attn_implementation", None)
+
+    def _check_omni_context(self, row, limit):
+        thinker = getattr(self.model, "thinker", self.model)
+        warn_if_long_context_or_eager(
+            row, getattr(thinker, "config", getattr(self, "_config", None)),
+            attn_implementation=self._audio_backend(), is_qwen3=self._qwen3_omni,
+            max_new_tokens=limit, logger=eval_logger, context_policy=self.context_policy,
+        )
+
+    def _generate_omni(self, rows, embedded, gen_kwargs, *, checked=False):
         kwargs = _generation_kwargs(gen_kwargs)
         if self._qwen3_omni:
-            kwargs["thinker_eos_token_id"] = self.tokenizer.eos_token_id
-        cont = self.model.generate(
-            **inputs,
-            return_audio=False,
-            eos_token_id=self.tokenizer.eos_token_id,
-            pad_token_id=self.tokenizer.pad_token_id,
-            use_cache=self.use_cache,
-            use_audio_in_video=embedded,
-            **kwargs,
-        )
+            kwargs.setdefault("thinker_eos_token_id", self.tokenizer.eos_token_id)
+        if not checked:
+            for row in rows:
+                self._check_omni_context(row, kwargs["thinker_max_new_tokens"])
+        try:
+            inputs = collate_omni_inputs(rows, self.tokenizer.pad_token_id)
+        except torch.OutOfMemoryError:
+            raise
+        except RuntimeError as exc:
+            raise OmniBatchError(f"Incompatible Omni tensor shapes: {exc}") from exc
+        device = "cuda" if self.device_map == "auto" else self.model.device
+        inputs = move_inputs_to_device(inputs, device, self.model.dtype)
+        with qwen25_av_chunks(self.model, embedded and not self._qwen3_omni):
+            cont = self.model.generate(
+                **inputs, return_audio=False, eos_token_id=self.tokenizer.eos_token_id,
+                pad_token_id=self.tokenizer.pad_token_id, use_cache=self.use_cache, use_audio_in_video=embedded, **kwargs,
+            )
         return _decode_generated_text(self.processor, cont, inputs["input_ids"])
 
     def _omni_chunk(self, chunk, build_messages, process_media, gen_kwargs):
         # The Collator has already grouped requests by generation kwargs.
+        limit = _generation_kwargs(gen_kwargs)["thinker_max_new_tokens"]
         rows = []
         for request in chunk:
+            # Let the task handle configuration and dataset errors from its callback.
+            messages = build_messages(request)
             try:
-                rows.append(self._prepare_omni_row(build_messages(request), process_media))
+                row = self._prepare_omni_row(messages, process_media)
             except Exception as exc:
                 eval_logger.error("Failed to prepare Omni request: {}", exc)
                 rows.append(None)
+                continue
+            self._check_omni_context(row[0], limit)
+            rows.append(row)
 
-        isolate_audio = False
-        if self._qwen3_omni and len(rows) > 1:
-            tower = getattr(getattr(self.model, "thinker", None), "audio_tower", None)
-            backend = getattr(getattr(tower, "config", None), "_attn_implementation", None)
-            isolate_audio = backend != "flash_attention_2"
-
-        return generate_omni_rows(
+        answers = generate_omni_rows(
             rows,
-            lambda inputs, embedded: self._generate_omni(inputs, embedded, gen_kwargs),
-            isolate_audio=isolate_audio,
+            lambda inputs, embedded: self._generate_omni(inputs, embedded, gen_kwargs, checked=True),
+            isolate_audio=self._qwen3_omni and self._audio_backend() != "flash_attention_2",
+            separate_visuals=self._qwen3_omni,
         )
+        # ChatMixin retries None. A failed media decode is already a final failure.
+        return ["" if row is None else answer for row, answer in zip(rows, answers, strict=True)]
 
 
 @register_model("qwen2_5_omni")
@@ -301,7 +507,7 @@ class Qwen2_5_Omni(QwenOmniGeneration, lmms):
         device_map: Optional[str] = "auto",
         batch_size: Optional[Union[int, str]] = 1,
         use_cache=True,
-        attn_implementation: Optional[bool] = "eager",
+        attn_implementation: Optional[str] = "eager",
         max_num_frames: Optional[int] = None,
         use_custom_video_loader: Optional[bool] = False,
         use_audio_in_video: Optional[bool] = None,
@@ -311,6 +517,8 @@ class Qwen2_5_Omni(QwenOmniGeneration, lmms):
         max_pixels: Optional[int] = None,
         min_pixels: Optional[int] = None,
         total_pixels: Optional[int] = None,
+        max_audio_seconds: Optional[float] = None,
+        context_policy: str = "warn",
         **kwargs,
     ) -> None:
         super().__init__()
@@ -318,7 +526,13 @@ class Qwen2_5_Omni(QwenOmniGeneration, lmms):
         assert kwargs == {}, f"Unexpected kwargs: {kwargs}"
 
         self.use_custom_video_loader = use_custom_video_loader
-        self.use_audio_in_video = _normalize_use_audio_in_video(use_audio_in_video)
+        if context_policy not in ("warn", "error"):
+            raise ValueError("context_policy must be warn or error")
+        self.context_policy = context_policy
+        self.attn_implementation = attn_implementation
+        self.max_audio_seconds = normalize_optional_float(max_audio_seconds, name="max_audio_seconds")
+        fps = normalize_optional_float(fps, name="fps")
+        self.use_audio_in_video = normalize_use_audio_in_video(use_audio_in_video)
         self.video_kwargs, self.image_kwargs = _media_kwargs(fps, max_num_frames, max_pixels, min_pixels, total_pixels)
         self.fps = fps
         self.max_image_size = max_image_size
@@ -341,7 +555,7 @@ class Qwen2_5_Omni(QwenOmniGeneration, lmms):
         Qwen2_5OmniForConditionalGeneration._tp_plan = [] if Qwen2_5OmniForConditionalGeneration._tp_plan is None else Qwen2_5OmniForConditionalGeneration._tp_plan
         self._model = Qwen2_5OmniForConditionalGeneration.from_pretrained(pretrained, torch_dtype="auto", device_map=self.device_map, attn_implementation=attn_implementation).eval()
         self.processor = Qwen2_5OmniProcessor.from_pretrained(pretrained)
-        self.max_num_frames = max_num_frames if max_num_frames is not None else 768
+        self.max_num_frames = max_num_frames
         self._tokenizer = self.processor.tokenizer
 
         self._config = self.model.config
@@ -418,107 +632,6 @@ class Qwen2_5_Omni(QwenOmniGeneration, lmms):
             for j in i:
                 new_list.append(j)
         return new_list
-
-    def resample_audio(self, audio: np.ndarray, current_sample_rate: int):
-        """
-        Resample the audio to the target sample rate.
-        """
-        if current_sample_rate != 16000:  # The sample rate for Qwen2.5-Omni is 16kHz
-            if isinstance(audio, np.ndarray):
-                audio = librosa.resample(audio, orig_sr=current_sample_rate, target_sr=16000).astype(np.float32)
-        return audio
-
-    def _check_if_video_has_audio(self, video_path):
-        return _has_audio_stream(video_path)
-
-    def _generate_omni(self, rows, embedded, gen_kwargs):
-        if any(row.get("input_features") is not None for row in rows):
-            # Reserve exactly the budget sent to the Thinker, including the
-            # lmms alias and a caller leaving max_new_tokens unset.
-            if gen_kwargs.get("max_new_tokens") is None:
-                budget = gen_kwargs.get("max_gen_toks")
-                gen_kwargs = dict(gen_kwargs, max_new_tokens=4096 if budget is None else budget)
-            check_audio_budget(self.model, max(row["input_ids"].shape[-1] for row in rows), gen_kwargs["max_new_tokens"])
-        with qwen25_av_chunks(self.model, embedded):
-            return super()._generate_omni(rows, embedded, gen_kwargs)
-
-    def _prepare_omni_row(self, messages, process_media):
-        parts = [part for msg in messages if isinstance(msg["content"], list) for part in msg["content"]]
-        clips = [part for part in parts if part["type"] == "audio"]
-        video_parts = [part for part in parts if part["type"] == "video"]
-        # In auto mode standalone audio takes priority. True requests both.
-        embedded = False
-        if video_parts and (self.use_audio_in_video or (self.use_audio_in_video is None and not clips)):
-            tracks = [_resolve_use_audio_in_video([{"content": [part]}], self.use_audio_in_video) for part in video_parts]
-            if any(tracks) and not all(tracks):
-                raise ValueError("Mixed silent and voiced videos: supply separate audio or split this request")
-            embedded = all(tracks)
-        text = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-        if embedded:
-            for i, part in enumerate(video_parts):
-                start, end = part.get("video_start") or 0, part.get("video_end")
-                if start < 0 or (end is not None and end <= start):
-                    raise ValueError(f"Video {i}: invalid time interval [{start}, {end})")
-        if embedded and any(part.get("video_end") is not None for part in video_parts):
-            # The decoder includes the frame at end, whereas audio selects
-            # [start, end). Do not shorten the audio by even one sample.
-            from qwen_omni_utils import process_audio_info, process_vision_info
-
-            audios = process_audio_info(messages, use_audio_in_video=True)
-            vision = [dict(part) for part in parts if part["type"] in ("image", "video")]
-            for part in vision:
-                if part.get("video_end") is not None:
-                    part["video_end"] = np.nextafter(float(part["video_end"]), -np.inf)
-            images, videos, metadata = process_vision_info([{"content": vision}], return_video_kwargs=True)
-        else:
-            audios, images, videos, metadata = _extract_mm_info(process_media, messages, embedded)
-        options = {}
-        rates = metadata.get("fps")
-        if video_parts and (embedded or clips or rates is not None):
-            if (len(videos or []) != len(video_parts) or not isinstance(rates, (list, tuple))
-                    or len(rates) != len(video_parts) or any(not np.isfinite(f) or f <= 0 for f in rates)):
-                raise ValueError(f"Expected a valid sampled fps per video, got {rates}")
-            # HF accepts only a scalar. Rebuild the grid intervals independently below.
-            if len(set(rates)) == 1:
-                options["fps"] = float(rates[0])
-        elif videos and self.fps is not None:
-            options["fps"] = self.fps
-        sources = [part["type"] for part in parts if part["type"] == "audio" or (embedded and part["type"] == "video")]
-        inputs = process_qwen25_row(
-            self.processor, text, audios, images, videos, embedded, sources, rates,
-            config=self.model.thinker.config if embedded else None, **options,
-        )
-        return inputs, embedded
-
-    def _simple_messages(self, request):
-        context, _, doc_to_visual, doc_id, task, split = request
-        visuals = doc_to_visual(self.task_dict[task][split][doc_id])
-        request_system_prompt = self.system_prompt
-        if visuals and isinstance(visuals[0], dict):
-            request_system_prompt = visuals[0].get("system_prompt", request_system_prompt)
-        message = [{"role": "system", "content": [{"type": "text", "text": request_system_prompt}]}]
-        content = []
-        for visual in visuals:
-            for item in visual if isinstance(visual, (list, tuple)) else [visual]:
-                if isinstance(item, str) and item.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-                    # Pre-decoding frames discards the original soundtrack.
-                    if self.use_custom_video_loader and self.use_audio_in_video is False:
-                        from lmms_eval.models.model_utils.load_video import read_video
-
-                        frames = read_video(item, num_frm=self.max_num_frames, fps=self.fps)
-                        encoded = [encode_image_to_base64(Image.fromarray(frame), image_format="JPEG", convert_rgb=True, quality=85) for frame in frames]
-                        content.append({"type": "video", "video": [f"data:image/jpeg;base64,{image}" for image in encoded]})
-                    else:
-                        content.append({"type": "video", "video": item, **self.video_kwargs})
-                elif isinstance(item, Image.Image):
-                    content.append({"type": "image", "image": item, **self.image_kwargs})
-                elif isinstance(item, dict):
-                    audio = self.resample_audio(item["array"], item["sampling_rate"])
-                    content.append({"type": "audio", "audio": audio})
-                else:
-                    raise ValueError(f"Unknown visual type: {type(item)}")
-        message.append({"role": "user", "content": [*content, {"type": "text", "text": context}]})
-        return message
 
     def generate_until(self, requests: List[Instance]) -> List[str]:
         res = []

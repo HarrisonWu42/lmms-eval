@@ -407,8 +407,8 @@ def test_runner_media_budgets_and_explicit_frames_audio(doc, av_clip):
     model = cls()
     assert model.is_simple is False and model.use_audio_in_video is True
     assert model.video_kwargs == {} and model.image_kwargs == {}
-    configured = cls(fps=1.0, max_num_frames=256, max_pixels=900000)
-    assert configured.video_kwargs == {"fps": 1.0, "max_frames": 256, "max_pixels": 900000}
+    configured = cls(fps=1.0, max_num_frames=256, max_pixels=900000, total_pixels=19267584)
+    assert configured.video_kwargs == {"fps": 1.0, "max_frames": 256, "max_pixels": 900000, "total_pixels": 19267584}
     assert configured.image_kwargs == {"max_pixels": 900000}
     model = cls(media_mode="frames_audio", frame_num=32, use_audio_in_video=False)
     model.task_dict = {ws.TASK_NAME: {"test": [doc]}}
@@ -420,7 +420,12 @@ def test_runner_media_budgets_and_explicit_frames_audio(doc, av_clip):
         cls(use_custom_video_loader=True)
 
 
-@pytest.mark.parametrize("generation", [{"do_sample": True}, {"temperature": 1}, {"num_beams": 2}])
+@pytest.mark.parametrize("generation", [
+    {"do_sample": True}, {"temperature": 0.1}, {"num_beams": 2},
+    {"do_sample": False, "temperature": 0, "thinker_do_sample": True, "thinker_temperature": 0.7},
+    {"num_beams": 1, "thinker_num_beams": 4}, {"thinker_num_return_sequences": 2},
+    {"thinker_generation_config": {}},
+])
 def test_runner_rejects_nongreedy(generation):
     from lmms_eval.tasks.omnispeed_vlmevalkit_worldsense import run
 

@@ -44,12 +44,6 @@ def process_multimedia_input(conversation, processor, use_audio_in_video=True, f
     else:
         audios, images, videos = process_mm_info(conversation, use_audio_in_video=use_audio_in_video)
         video_kwargs = {}
-    processor_kwargs = {}
-    raw_fps = video_kwargs.get("fps")
-    if videos and raw_fps is not None:
-        raw_fps = raw_fps if isinstance(raw_fps, (list, tuple)) else [raw_fps]
-        # Both Omni processors in Transformers 4.57.3 divide by scalar FPS.
-        processor_kwargs["fps"] = float(raw_fps[0])
     # Retain the author's list-length guard literally. videos is a list of clips,
     # not the frame tensor; the effective frame limit lives in official/vision_process.py.
     if len(videos) > 256:
@@ -58,7 +52,7 @@ def process_multimedia_input(conversation, processor, use_audio_in_video=True, f
     inputs = process_task_inputs(
         processor, model_family == "qwen2_5_omni", forward_video_fps=forward_video_fps,
         text=text, audio=audios, images=images, videos=videos,
-        use_audio_in_video=use_audio_in_video, **processor_kwargs,
+        use_audio_in_video=use_audio_in_video, fps=video_kwargs.get("fps"),
     )
     return inputs, use_audio_in_video
 

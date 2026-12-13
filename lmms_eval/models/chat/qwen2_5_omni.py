@@ -26,6 +26,11 @@ class Qwen2_5_Omni(ChatMixin, Qwen2_5_OmniSimple):
     video_kwargs = {}
     image_kwargs = {}
 
+    def __init__(self, *args, **kwargs):
+        if kwargs.get("use_custom_video_loader"):
+            raise NotImplementedError("Qwen2.5-Omni Chat requires the native video loader")
+        super().__init__(*args, **kwargs)
+
     def _with_system(self, chat_messages: ChatMessages) -> ChatMessages:
         if chat_messages.messages and chat_messages.messages[0].role == "system":
             return chat_messages

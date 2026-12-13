@@ -1,10 +1,19 @@
 """Per-row Qwen2.5-Omni audio coverage and sampled video timing for lmms-eval."""
 
+import re
 from contextlib import contextmanager
 
-import numpy as np
 import torch
 from loguru import logger as eval_logger
+
+from .qwen_omni_preprocess import (
+    audio_clips,
+    call_omni_processor,
+    compute_dynamic_audio_max_length,
+    move_inputs_to_device,
+    normalize_video_fps_list,
+    warn_if_long_context_or_eager,
+)
 
 
 def _av_chunk_ranges(token_indices, tokens_per_chunk, remove_index=0):
@@ -51,31 +60,20 @@ def qwen25_av_chunks(model, embedded):
             thinker.get_chunked_index = original
 
 
-def check_audio_budget(model, length, max_new_tokens):
-    config = getattr(getattr(model, "thinker", None), "config", None)
-    limit = getattr(getattr(config, "text_config", None), "max_position_embeddings", None)
-    if limit and length + max_new_tokens > limit:
-        raise ValueError(f"Prompt ({length}) plus generation ({max_new_tokens}) exceeds context ({limit})")
-
-
 def process_qwen25_row(processor, text, audios, images, videos, embedded, sources, rates, *, config=None, **options):
-    """Expand one conversation and validate every decoded waveform against its span."""
+    """Expand once and validate the actual waveform lengths against each span."""
     expected = len(sources)
-    if len(audios or []) != expected:
-        raise ValueError(f"Expected {expected} audio clips, got {len(audios or [])}")
-    if audios:
+    audios = audio_clips(audios)
+    if len(audios) != expected:
+        raise ValueError(f"Expected {expected} audio clips, got {len(audios)}")
+    inputs, lengths = call_omni_processor(
+        processor, text=text, audios=audios, images=images, videos=videos, use_audio_in_video=embedded,
+        video_fps_list=rates, is_qwen3=False, return_audio_lengths=True, logger=eval_logger, **options,
+    )
+    if expected:
         extractor = processor.feature_extractor
         hop = extractor.hop_length
-        for i, wave in enumerate(audios):
-            if np.ndim(wave) != 1 or len(wave) <= 2 * hop:
-                raise ValueError(f"Audio clip {i}: need mono audio with at least {2 * hop + 1} samples")
-        capacity = (max(extractor.n_samples, max(map(len, audios))) + hop - 1) // hop * hop
-        options["audio_kwargs"] = {"max_length": capacity, "truncation": False}
-    inputs = processor(text=text, audio=audios, images=images, videos=videos, return_tensors="pt",
-                       padding=True, use_audio_in_video=embedded, **options)
-    if videos and rates is not None and (sources or len(videos) > 1):
-        patch = processor.video_processor.temporal_patch_size
-        inputs["video_second_per_grid"] = torch.tensor([patch / f for f in rates], dtype=torch.float32)
+        capacity = compute_dynamic_audio_max_length(max(lengths), extractor)
     if embedded:
         # Task-local runners preprocess before a model is available.
         # Use the Qwen2.5 processor defaults in that case.
@@ -95,8 +93,8 @@ def process_qwen25_row(processor, text, audios, images, videos, embedded, source
             raise ValueError(f"Expected {expected} audio spans, got {ids.count(bos)} starts and {ids.count(eos)} ends")
         positions = torch.arange(mask.shape[1])
         end = total = video_index = 0
-        for i, wave in enumerate(audios):
-            frames = (len(wave) + hop - 1) // hop
+        for i, samples in enumerate(lengths):
+            frames = (samples + hop - 1) // hop
             if not torch.equal(mask[i], positions < frames):
                 raise ValueError(f"Audio clip {i}: expected {frames} consecutive frames, got {mask[i].sum().item()}")
             start = ids.index(bos, end)
@@ -108,7 +106,7 @@ def process_qwen25_row(processor, text, audios, images, videos, embedded, source
                 _align_av_clip(inputs, video_index, start + 1, end, token, video_id, merge, rate, seconds)
                 video_index += 1
             eval_logger.debug("Audio clip {}: rate={} samples={} capacity={} expected={} actual={} audio_tokens={}",
-                              i, extractor.sampling_rate, len(wave), capacity, frames, int(mask[i].sum()), tokens)
+                              i, extractor.sampling_rate, samples, capacity, frames, int(mask[i].sum()), tokens)
             total += tokens
         if ids.count(token) != total:
             raise ValueError(f"Expected {total} audio placeholders, got {ids.count(token)}")
@@ -116,27 +114,42 @@ def process_qwen25_row(processor, text, audios, images, videos, embedded, source
 
 
 def process_task_inputs(processor, qwen25, *, text, audio, images, videos, use_audio_in_video,
-                        forward_video_fps=True, **options):
-    """Task-local protocols use one video and either its track or one separate waveform."""
-    if (not qwen25 or not hasattr(processor, "feature_extractor")
-            or (not use_audio_in_video and audio is None and processor.audio_token not in text)):
+                        forward_video_fps=True, fps=None, **options):
+    """Task runners own the media protocol, including the explicit no-FPS ablation."""
+    rates = normalize_video_fps_list({"fps": fps}) if forward_video_fps else []
+    if not hasattr(processor, "feature_extractor"):
+        # Non-Omni reference processors may expose only the original flat interface.
+        if rates:
+            options["fps"] = rates[0] if len(rates) == 1 else rates
         return processor(text=text, audio=audio, images=images, videos=videos, use_audio_in_video=use_audio_in_video,
                          return_tensors="pt", padding=True, **options)
-    fps = options.get("fps")
-    if forward_video_fps and videos and (fps is None or not np.isfinite(fps) or fps <= 0):
-        raise ValueError(f"Expected sampled video fps for Qwen2.5-Omni audio, got {fps}")
-    return process_qwen25_row(processor, text, audio, images, videos, use_audio_in_video,
-                              ["video" if use_audio_in_video else "audio"], [fps] if fps is not None else None, **options)
+    if videos and forward_video_fps and len(rates) != len(videos):
+        if fps is not None or use_audio_in_video or audio is not None:
+            raise ValueError(f"Expected one sampled fps per video, got {fps}")
+        eval_logger.warning("Missing video sampling metadata, using processor defaults")
+    if qwen25:
+        audio = audio_clips(audio)
+        sources = ["audio"] * len(audio)
+        if use_audio_in_video:
+            # Native expansion consumes both kinds of audio in prompt order.
+            prompt = text if isinstance(text, str) else text[0]
+            names = {processor.audio_token: "audio", processor.video_token: "video"}
+            sources = [names[token] for token in re.findall("|".join(map(re.escape, names)), prompt)]
+            if sources.count("video") != len(videos):
+                raise ValueError("Embedded video count does not match the task prompt")
+        return process_qwen25_row(processor, text, audio, images, videos, use_audio_in_video, sources, rates, **options)
+    return call_omni_processor(
+        processor, text=text, audios=audio, images=images, videos=videos, use_audio_in_video=use_audio_in_video,
+        video_fps_list=rates, is_qwen3=True, logger=eval_logger, **options,
+    )
 
 
-def move_task_inputs(inputs, model, qwen25, max_new_tokens):
-    """Keep the grid interval in fp32 even when model features use bfloat16."""
-    if not qwen25 or "input_features" not in inputs:
-        return inputs.to(model.device).to(model.dtype)
-    check_audio_budget(model, inputs["input_ids"].shape[-1], max_new_tokens)
-    inputs = inputs.to(model.device)
-    seconds = inputs.get("video_second_per_grid")
-    inputs = inputs.to(model.dtype)
-    if seconds is not None:
-        inputs["video_second_per_grid"] = seconds
-    return inputs
+def move_task_inputs(inputs, model, qwen25, max_new_tokens, *, context_policy="warn"):
+    thinker = getattr(model, "thinker", model)
+    tower = getattr(thinker, "audio_tower", None)
+    warn_if_long_context_or_eager(
+        inputs, getattr(thinker, "config", getattr(model, "config", None)), is_qwen3=not qwen25,
+        attn_implementation=getattr(getattr(tower, "config", None), "_attn_implementation", None),
+        max_new_tokens=max_new_tokens, context_policy=context_policy, logger=eval_logger,
+    )
+    return move_inputs_to_device(inputs, model.device, model.dtype)

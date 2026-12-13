@@ -12,6 +12,7 @@ from pathlib import Path
 from loguru import logger as eval_logger
 from tqdm import tqdm
 
+from lmms_eval.models.model_utils.qwen_omni_preprocess import require_greedy_generation
 from lmms_eval.tasks.omnispeed_videomme import utils
 
 __all__ = ["video_has_audio", "OfficialVideoMME", "wrap_model_class", "main"]
@@ -103,8 +104,7 @@ class OfficialVideoMME:
             context, second, third, doc_id, task, split = request.args
             generation = second if isinstance(second, dict) else third
             doc_to_messages = None if isinstance(second, dict) else second
-            if generation.get("do_sample", False) is not False or generation.get("temperature", 0) != 0 or generation.get("num_beams", 1) != 1:
-                raise ValueError("Video-MME requires greedy generation (do_sample=False, temperature=0, num_beams=1)")
+            require_greedy_generation(generation, "Video-MME")
             try:
                 doc = self.task_dict[task][split][doc_id]
                 # The task builder never reads subtitles or allows prompt overrides.

@@ -9,16 +9,17 @@ from tqdm import tqdm
 
 from lmms_eval.api.model import lmms
 from lmms_eval.models.model_utils.qwen25_audio import move_task_inputs, process_task_inputs, qwen25_av_chunks
+from lmms_eval.models.model_utils.qwen_omni_preprocess import extract_media
 from lmms_eval.tasks.omnispeed_lvomnibench import utils
 
 __all__ = ["OfficialLVOmniBench", "OfficialLVOmniBenchQwen3"]
 
 
-def process_mm_info(conversation, use_audio_in_video, return_video_kwargs=False):
+def process_mm_info(conversation, use_audio_in_video, return_video_kwargs=False, image_patch_size=None):
     from qwen_omni_utils import process_mm_info as process
 
     kwargs = {"return_video_kwargs": True} if return_video_kwargs else {}
-    return process(conversation, use_audio_in_video=use_audio_in_video, **kwargs)
+    return extract_media(process, conversation, patch_size=image_patch_size, use_audio_in_video=use_audio_in_video, **kwargs)
 
 
 class OfficialLVOmniBench(lmms):
@@ -99,25 +100,19 @@ class OfficialLVOmniBench(lmms):
         if self.fps is not None:
             video["fps"] = self.fps
         text = self.processor.apply_chat_template(conversation, add_generation_prompt=True, tokenize=False)
-        try:
-            media = process_mm_info(conversation, use_audio_in_video=has_audio, return_video_kwargs=True)
-        except TypeError:
-            media = process_mm_info(conversation, use_audio_in_video=has_audio)
+        media = extract_media(
+            process_mm_info, conversation, patch_size=getattr(getattr(self.processor, "image_processor", None), "patch_size", None),
+            use_audio_in_video=has_audio, return_video_kwargs=True,
+        )
         audios, images, videos = media[:3]
         video_kwargs = media[3] if len(media) == 4 else {}
-        processor_kwargs = {}
-        raw_fps = video_kwargs.get("fps", self.fps)
-        if videos and raw_fps is not None:
-            raw_fps = raw_fps if isinstance(raw_fps, (list, tuple)) else [raw_fps]
-            # Both Omni processors in Transformers 4.57.3 divide by scalar FPS.
-            processor_kwargs["fps"] = float(raw_fps[0])
         if self.model_family == "qwen3_omni" and videos and hasattr(self.model, "thinker"):
             self.model.thinker.nframes = videos[0].shape[0]
         qwen25 = self.model_family == "qwen2_5_omni"
         inputs = process_task_inputs(
             self.processor, qwen25,
             text=text, audio=audios, images=images, videos=videos,
-            use_audio_in_video=has_audio, **processor_kwargs,
+            use_audio_in_video=has_audio, fps=video_kwargs.get("fps"),
         )
         extra = {"speaker": "Ethan", "thinker_return_dict_in_generate": True} if self.model_family == "qwen3_omni" else {}
         eos_token_id = getattr(getattr(self.processor, "tokenizer", None), "eos_token_id", None)

@@ -275,7 +275,12 @@ def test_pyav_fallback_closes_container(tmp_path, monkeypatch):
     assert calls == ["open", "close"]
 
 
-@pytest.mark.parametrize("generation", [{"do_sample": True}, {"temperature": 0.1}, {"num_beams": 2}])
+@pytest.mark.parametrize("generation", [
+    {"do_sample": True}, {"temperature": 0.1}, {"num_beams": 2},
+    {"do_sample": False, "temperature": 0, "thinker_do_sample": True, "thinker_temperature": 0.7},
+    {"num_beams": 1, "thinker_num_beams": 4}, {"thinker_num_return_sequences": 2},
+    {"thinker_generation_config": {}},
+])
 def test_runner_rejects_nongreedy(generation):
     with pytest.raises(ValueError, match="greedy"):
         run.wrap_model_class(FakeChat)().generate_until([request(generation)])

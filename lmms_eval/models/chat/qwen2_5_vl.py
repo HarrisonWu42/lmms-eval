@@ -62,54 +62,61 @@ class Qwen2_5_VL(Qwen2_5_VLSimple):
             gen_kwargs = all_gen_kwargs[0]
 
             # Apply chat template
-            video_kwargs = {
+            base_video_kwargs = {
                 "max_pixels": self.max_pixels,
                 "min_pixels": self.min_pixels,
             }
             if self.fps is not None:
-                video_kwargs["fps"] = self.fps
+                base_video_kwargs["fps"] = self.fps
+                base_video_kwargs["max_frames"] = self.max_num_frames
             else:
-                # Probe videos to get frame count and set nframes = min(max_num_frames, total_frames)
-                # This avoids the error when video has fewer frames than max_num_frames
-                if videos and decord is not None:
-                    try:
-                        video_path = videos[0]  # Assume batch size 1 for videos
-                        vr = decord.VideoReader(video_path)
-                        video_total_frames = len(vr)
-                        nframes = min(self.max_num_frames, video_total_frames)
-                        # qwen_vl_utils requires nframes to be a multiple of 2 (FRAME_FACTOR)
-                        # and rounds using round_by_factor, so we need to floor to even number
-                        # to avoid rounding up past total_frames
-                        nframes = (nframes // 2) * 2  # Floor to nearest even number
-                        nframes = max(2, nframes)  # At least 2 frames
-                        video_kwargs["nframes"] = nframes
-                    except Exception as e:
-                        eval_logger.warning(f"Failed to probe video {videos[0]}: {e}, using default nframes")
-                        video_kwargs["nframes"] = self.max_num_frames
-                else:
-                    video_kwargs["nframes"] = self.max_num_frames
-            batched_messages = [chat_message.to_hf_messages(video_kwargs=video_kwargs) for chat_message in chat_messages]
+                base_video_kwargs["max_frames"] = self.max_num_frames
+            base_image_kwargs = {
+                "max_pixels": self.max_pixels,
+                "min_pixels": self.min_pixels,
+            }
+            batched_messages = [
+                chat_message.to_hf_messages(image_kwargs=base_image_kwargs, video_kwargs=base_video_kwargs)
+                for chat_message in chat_messages
+            ]
+            if self.fps is None and decord is not None:
+                # Probe each video independently so batch_size > 1 with varying durations never overflows nframes.
+                for conv in batched_messages:
+                    for msg in conv:
+                        content = msg.get("content")
+                        if not isinstance(content, list):
+                            continue
+                        for ele in content:
+                            if isinstance(ele, dict) and ele.get("type") == "video" and isinstance(ele.get("video"), str):
+                                try:
+                                    if "fps" in ele or "nframes" in ele or "video_start" in ele or "video_end" in ele:
+                                        continue
+                                    vr = decord.VideoReader(ele["video"].removeprefix("file://"))
+                                    cap = min(ele.get("max_frames") or len(vr), len(vr))
+                                    if cap < 2:
+                                        continue
+                                    nframes = (cap // 2) * 2
+                                    ele.pop("max_frames", None)
+                                    ele["nframes"] = nframes
+                                except Exception as e:
+                                    eval_logger.warning(f"Failed to probe video {ele['video']}: {e}, keeping max_frames={self.max_num_frames}")
             texts = self.processor.apply_chat_template(batched_messages, tokenize=False, add_generation_prompt=True)
             image_inputs, video_inputs, video_kwargs_qwen = process_vision_info(
                 batched_messages,
                 return_video_kwargs=True,
-                return_video_metadata=True,
             )
 
-            video_metadatas = None
-            if video_inputs is not None:
-                video_inputs, video_metadatas = zip(*video_inputs)
-                video_inputs, video_metadatas = list(video_inputs), list(video_metadatas)
-
             padding_side = "left" if self.batch_size > 1 else "right"
+            extra_video_kwargs = video_kwargs_qwen if (video_inputs is not None and isinstance(video_kwargs_qwen, dict)) else {}
             inputs = self.processor(
                 text=texts,
                 images=image_inputs,
                 videos=video_inputs,
-                video_metadata=video_metadatas,
                 padding=True,
                 padding_side=padding_side,
+                do_resize=False,
                 return_tensors="pt",
+                **extra_video_kwargs,
             )
 
             if self.device_map == "auto":

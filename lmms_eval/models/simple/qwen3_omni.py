@@ -1,24 +1,16 @@
 from typing import List, Optional, Tuple, Union
 
-import librosa
-import numpy as np
 import torch
 from accelerate import Accelerator, DistributedType
 from loguru import logger as eval_logger
-from PIL import Image
 from tqdm import tqdm
 
 from lmms_eval import utils
 from lmms_eval.api.instance import Instance
 from lmms_eval.api.model import lmms
 from lmms_eval.api.registry import register_model
-from lmms_eval.models.model_utils.audio_processing import split_audio
-from lmms_eval.models.simple.qwen2_5_omni import (
-    QwenOmniGeneration,
-    _has_audio_stream,
-    _media_kwargs,
-    _normalize_use_audio_in_video,
-)
+from lmms_eval.models.model_utils.qwen_omni_preprocess import normalize_optional_float, normalize_use_audio_in_video
+from lmms_eval.models.simple.qwen2_5_omni import QwenOmniGeneration, _media_kwargs
 
 try:
     from transformers import Qwen3OmniMoeForConditionalGeneration, Qwen3OmniMoeProcessor
@@ -54,13 +46,22 @@ class Qwen3_Omni(QwenOmniGeneration, lmms):
         fps: Optional[float] = None,
         max_pixels: Optional[int] = None,
         min_pixels: Optional[int] = None,
+        total_pixels: Optional[int] = None,
+        max_audio_seconds: Optional[float] = None,
+        context_policy: str = "warn",
         **kwargs,
     ) -> None:
         super().__init__()
         assert kwargs == {}, f"Unexpected kwargs: {kwargs}"
-        self.use_audio_in_video = _normalize_use_audio_in_video(use_audio_in_video)
+        if context_policy not in ("warn", "error"):
+            raise ValueError("context_policy must be warn or error")
+        self.context_policy = context_policy
+        self.attn_implementation = attn_implementation
+        self.max_audio_seconds = normalize_optional_float(max_audio_seconds, name="max_audio_seconds")
+        fps = normalize_optional_float(fps, name="fps")
+        self.use_audio_in_video = normalize_use_audio_in_video(use_audio_in_video)
         self.fps = fps
-        self.video_kwargs, self.image_kwargs = _media_kwargs(fps, max_num_frames, max_pixels, min_pixels)
+        self.video_kwargs, self.image_kwargs = _media_kwargs(fps, max_num_frames, max_pixels, min_pixels, total_pixels)
 
         accelerator = Accelerator()
         if accelerator.num_processes > 1:
@@ -159,211 +160,6 @@ class Qwen3_Omni(QwenOmniGeneration, lmms):
             for j in i:
                 new_list.append(j)
         return new_list
-
-    def resample_audio(self, audio: np.ndarray, current_sample_rate: int) -> np.ndarray:
-        """Resample audio to 16kHz and convert to mono if needed."""
-        if not isinstance(audio, np.ndarray):
-            return audio
-
-        # Convert stereo to mono
-        if audio.ndim == 2:
-            axis = 0 if audio.shape[0] <= audio.shape[1] else 1
-            audio = np.mean(audio, axis=axis)
-        elif audio.ndim > 2:
-            audio = audio.mean(axis=tuple(range(audio.ndim - 1)))
-
-        audio = audio.astype(np.float32)
-
-        # Resample to 16kHz if needed
-        if current_sample_rate != 16000:
-            audio = librosa.resample(audio, orig_sr=current_sample_rate, target_sr=16000)
-            audio = audio.astype(np.float32)
-
-        return audio
-
-    def _decode_audio(self, audio_obj) -> dict:
-        """Decode an AudioDecoder object or audio dict to a standard dict format."""
-        if isinstance(audio_obj, dict) and "array" in audio_obj and "sampling_rate" in audio_obj:
-            return audio_obj
-
-        type_name = type(audio_obj).__name__
-        if type_name != "AudioDecoder":
-            raise ValueError(f"Unknown audio type: {type(audio_obj)}")
-
-        try:
-            return self._decode_audio_decoder(audio_obj)
-        except Exception as e:
-            raise ValueError(f"Failed to decode AudioDecoder object: {e}") from e
-
-    def _decode_audio_decoder(self, audio_obj) -> dict:
-        """Extract audio array and sampling rate from AudioDecoder object."""
-        if hasattr(audio_obj, "get_all_samples"):
-            decoded_audio = audio_obj.get_all_samples()
-            audio_array = self._extract_audio_array(decoded_audio)
-            sampling_rate = self._extract_sampling_rate(decoded_audio, audio_obj)
-            return {"array": audio_array, "sampling_rate": sampling_rate}
-
-        if hasattr(audio_obj, "decode"):
-            decoded_audio = audio_obj.decode()
-            if isinstance(decoded_audio, dict):
-                return decoded_audio
-            if hasattr(decoded_audio, "array") and hasattr(decoded_audio, "sampling_rate"):
-                return {
-                    "array": decoded_audio.array,
-                    "sampling_rate": decoded_audio.sampling_rate,
-                }
-
-        if hasattr(audio_obj, "__call__"):
-            decoded_audio = audio_obj()
-            if isinstance(decoded_audio, dict):
-                return decoded_audio
-            if hasattr(decoded_audio, "array") and hasattr(decoded_audio, "sampling_rate"):
-                return {
-                    "array": decoded_audio.array,
-                    "sampling_rate": decoded_audio.sampling_rate,
-                }
-
-        if hasattr(audio_obj, "array") and hasattr(audio_obj, "sampling_rate"):
-            return {"array": audio_obj.array, "sampling_rate": audio_obj.sampling_rate}
-
-        raise ValueError("Could not decode AudioDecoder object")
-
-    def _extract_audio_array(self, decoded_audio):
-        """Extract audio array from decoded audio object."""
-        if hasattr(decoded_audio, "samples"):
-            audio_array = decoded_audio.samples
-        elif hasattr(decoded_audio, "array"):
-            audio_array = decoded_audio.array
-        elif hasattr(decoded_audio, "data"):
-            audio_array = decoded_audio.data
-        else:
-            audio_array = decoded_audio
-
-        # Convert tensor to numpy if needed
-        if hasattr(audio_array, "cpu") and hasattr(audio_array, "numpy"):
-            return audio_array.cpu().numpy()
-        if hasattr(audio_array, "detach"):
-            return audio_array.detach().cpu().numpy()
-        if type(audio_array).__name__ == "Tensor":
-            try:
-                return audio_array.cpu().numpy()
-            except Exception:
-                return np.array(audio_array)
-        return audio_array
-
-    def _extract_sampling_rate(self, decoded_audio, audio_obj) -> int:
-        """Extract sampling rate from decoded audio or audio object."""
-        if hasattr(decoded_audio, "sample_rate"):
-            return decoded_audio.sample_rate
-        if hasattr(decoded_audio, "sampling_rate"):
-            return decoded_audio.sampling_rate
-        if hasattr(audio_obj, "metadata") and audio_obj.metadata:
-            if hasattr(audio_obj.metadata, "sample_rate"):
-                return audio_obj.metadata.sample_rate
-            if isinstance(audio_obj.metadata, dict) and "sample_rate" in audio_obj.metadata:
-                return audio_obj.metadata["sample_rate"]
-        if hasattr(audio_obj, "_desired_sample_rate") and audio_obj._desired_sample_rate:
-            return audio_obj._desired_sample_rate
-        return 16000  # default
-
-    def _check_if_video_has_audio(self, video_path):
-        return _has_audio_stream(video_path)
-
-    def _simple_messages(self, request):
-        context, _, doc_to_visual, doc_id, task, split = request
-        visuals = [doc_to_visual(self.task_dict[task][split][doc_id])]
-        # Preserve grouping for mixed modalities (e.g., [audio, image])
-        should_flatten = True
-        if visuals and isinstance(visuals[0], (list, tuple)) and len(visuals[0]) > 1:
-            first_visual = visuals[0]
-            has_audio = any(isinstance(v, dict) or type(v).__name__ == "AudioDecoder" for v in first_visual)
-            has_image = any(isinstance(v, Image.Image) for v in first_visual)
-            has_video = any(isinstance(v, str) and v.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")) for v in first_visual)
-            if sum([has_audio, has_image, has_video]) > 1:
-                should_flatten = False
-
-        if should_flatten:
-            visuals = self.flatten(visuals)
-
-        message = [
-            {
-                "role": "system",
-                "content": [{"type": "text", "text": self.system_prompt}],
-            }
-        ]
-        if len(visuals) > 0:
-            visual = visuals[0]
-            if isinstance(visual, str) and visual.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-                message.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "video", "video": visual, **self.video_kwargs},
-                            {"type": "text", "text": context},
-                        ],
-                    }
-                )
-
-            elif isinstance(visual, Image.Image):
-                message.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "image", "image": visual, **self.image_kwargs},
-                            {"type": "text", "text": context},
-                        ],
-                    }
-                )
-
-            elif isinstance(visual, (list, tuple)) and all(isinstance(v, Image.Image) for v in visual):
-                single_message = {"role": "user", "content": []}
-                for v in visual:
-                    single_message["content"].append({"type": "image", "image": v, **self.image_kwargs})
-                single_message["content"].append({"type": "text", "text": context})
-                message.append(single_message)
-
-            elif isinstance(visual, dict) or type(visual).__name__ == "AudioDecoder":
-                audio_dict = self._decode_audio(visual)
-                audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
-                audio_splits = split_audio(audio, 4800000)
-                single_message = {"role": "user", "content": []}
-                for j in range(len(audio_splits)):
-                    single_message["content"].append({"type": "audio", "audio": audio_splits[j]})
-                single_message["content"].append({"type": "text", "text": context})
-                message.append(single_message)
-
-            elif isinstance(visual, (list, tuple)) and len(visual) > 0 and all(isinstance(v, dict) or type(v).__name__ == "AudioDecoder" for v in visual):
-                for j, v in enumerate(visual):
-                    audio_dict = self._decode_audio(v)
-                    audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
-                    audio_splits = split_audio(audio, 4800000)
-                    single_message = {"role": "user", "content": []}
-                    for k in range(len(audio_splits)):
-                        single_message["content"].append({"type": "audio", "audio": audio_splits[k]})
-                    single_message["content"].append({"type": "text", "text": context})
-                    message.append(single_message)
-
-            elif isinstance(visual, (list, tuple)) and len(visual) > 0:
-                single_message = {"role": "user", "content": []}
-                for v in visual:
-                    if isinstance(v, Image.Image):
-                        single_message["content"].append({"type": "image", "image": v, **self.image_kwargs})
-                    elif isinstance(v, dict) or type(v).__name__ == "AudioDecoder":
-                        audio_dict = self._decode_audio(v)
-                        audio = self.resample_audio(audio_dict["array"], audio_dict["sampling_rate"])
-                        audio_splits = split_audio(audio, 4800000)
-                        for audio_chunk in audio_splits:
-                            single_message["content"].append({"type": "audio", "audio": audio_chunk})
-                    elif isinstance(v, str) and v.lower().endswith((".mp4", ".avi", ".mov", ".mkv", ".webm")):
-                        single_message["content"].append({"type": "video", "video": v, **self.video_kwargs})
-                single_message["content"].append({"type": "text", "text": context})
-                message.append(single_message)
-
-            else:
-                raise ValueError(f"Unknown visual type: {type(visual)}")
-        else:
-            message.append({"role": "user", "content": [{"type": "text", "text": context}]})
-        return message
 
     def generate_until(self, requests: List[Instance]) -> List[str]:
         res = []

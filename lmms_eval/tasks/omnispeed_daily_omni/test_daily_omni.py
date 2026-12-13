@@ -596,7 +596,10 @@ def test_official_transformers_call_oracle(official, doc, monkeypatch):
     assert official["generate_answer_transformers"](model, processor, conversation, SimpleNamespace(max_new_tokens=10)) == ("C", "C")
     assert calls.keys() == ours.keys()
     for key in calls:
-        if key == "generate":
+        if key == "mm":
+            # Collect the actual sampled FPS while preserving all original loader arguments.
+            assert ours[key] == (calls[key][0], {**calls[key][1], "return_video_kwargs": True})
+        elif key == "generate":
             # Extra thinker keys prevent HF 4.57.3 from shadowing the official
             # unprefixed settings; all of the author's original args still match.
             assert ours[key]["thinker_max_new_tokens"] == calls[key]["max_new_tokens"] == 10
