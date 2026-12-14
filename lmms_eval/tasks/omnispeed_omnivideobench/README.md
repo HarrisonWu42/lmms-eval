@@ -5,6 +5,22 @@ protocol at revision
 [`fb7a5603bad0c08e28754a670001f04b45983ce3`](https://github.com/NJU-LINK/OmniVideoBench/tree/fb7a5603bad0c08e28754a670001f04b45983ce3).
 It uses a task-local loader and runner; other tasks and shared adapters are unchanged.
 
+## Qwen2.5-Omni settings and reference
+
+The [bundled reader](official/vision_process.py) uses the [pinned upstream
+video settings](https://github.com/NJU-LINK/OmniVideoBench/blob/fb7a5603bad0c08e28754a670001f04b45983ce3/utils/vision_process.py#L26-L41).
+The [task adapter](model.py) forwards the measured FPS by default. Leave
+`FPS_MAX_FRAMES` and `VIDEO_MAX_PIXELS` unset to reproduce the values below.
+
+| Parameter | Local setting | How it applies |
+| --- | --- | --- |
+| Sampling | `fps=2`, `FPS_MAX_FRAMES=120` | Matches the active official reader. After about 60 s, sample across the full clip at a lower effective FPS. |
+| Dynamic resolution | `min_pixels=100352`, `max_pixels=602112` | The reader aligns width and height to 28 pixels. |
+| Video budget | `total_pixels=90316800` | This reader uses `VIDEO_MAX_PIXELS` to override the **whole-clip** target of 115,200 × 28². At 120 frames, 60 temporal grids × 768 visual tokens can already reach 46,080. |
+| Audio and timing | `use_audio_in_video=True,forward_video_fps=True` | Keep the full audio track. The 120-frame limit changes sampling density, while TMRoPE uses actual FPS. |
+| [Generation](omnispeed_omnivideobench.yaml) | `max_new_tokens=1024`, sampling at temperature 0.7 | Seed 42, `strict_rng=True`, `disable_talker=False`. Use one process and batch size 1. |
+| Thinker input budget | **31,744 tokens** | Reserve 1,024 of 32,768 for generation. This includes text, media and special tokens. The runner warns on overflow without trimming the prompt. |
+
 ## Data and invocation
 
 ```text
@@ -39,9 +55,8 @@ order and RNG stream. `device_map=auto` can shard the model across visible GPUs.
 The loader defaults to bfloat16 and FlashAttention 2, exactly like the reference.
 Placement/attention overrides must be reported when comparing results.
 
-**Use the task-local entrypoint.** Shared Qwen adapters inject
-`thinker_do_sample=False`, disable the talker, and can swallow inference errors.
-This runner preserves the official defaults and supports explicit compression ablations. It returns a JSON envelope carrying the
+**Use the task-local entrypoint.** The runner preserves the author's sampling
+and talker settings and supports explicit compression ablations. It returns a JSON envelope carrying the
 official model answer and raw response; the task rejects ordinary unmarked outputs
 so a different adapter cannot silently produce an apparently official score.
 
@@ -91,6 +106,10 @@ fallback behavior are preserved, including the upstream mapping of its
 
 Use the same decord/torchcodec backend and dependency versions for comparisons.
 The official audio path requires PyAV, librosa and audioread and loads at 16 kHz.
+The local adapter forwards each video's sampled FPS and moves input tensors
+individually so `video_second_per_grid` stays in FP32 even with BF16 weights.
+The pinned evaluator casts the whole input batch. The differential test checks
+these two transfer paths separately and compares generation arguments and seeds.
 The original environment overrides `FPS_MAX_FRAMES`, `VIDEO_MAX_PIXELS`,
 `FORCE_QWENVL_VIDEO_READER` and `TORCHCODEC_NUM_THREADS` still apply. Leave these
 unset to use upstream defaults, or report their values.

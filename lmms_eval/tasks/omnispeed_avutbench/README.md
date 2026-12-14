@@ -9,8 +9,23 @@
 [官方数据 tsinghua-ee/AVUTBenchmark](https://huggingface.co/datasets/tsinghua-ee/AVUTBenchmark)、
 [官方仓库 lark-png/AVUT](https://github.com/lark-png/AVUT)。提示词逐字采用 Algorithm 1，
 无条件添加 A.–D. 标签，包括 `B. D. Ferguson and Bristol` 等姓名首字母。
-生成采用确定性 MCQA 配置：32 tokens、temperature 0、top-p 1、单 beam、关闭采样；
-这是本套件配置，不声称复现论文各模型的全部默认生成参数。
+
+## Qwen2.5-Omni 参数与依据
+
+原论文未规定 Qwen2.5-Omni 的抽帧和像素参数。[本地入口](run.py) 仅在 **AV-Human** 上采用
+[SEATS full_tokens 的抽帧脚本](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/scripts/base/eval_qwen2_5_omni_zip.sh#L64-L96)和[像素配置](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/lmms-eval/lmms_eval/models/simple/qwen2_5_omni_zip.py#L55-L59)。
+
+| 参数 | 当前主榜设置 | 对照与影响 |
+| --- | --- | --- |
+| 抽帧 | `fps=2,max_num_frames=128` | 与 SEATS 一致。超过约 64 秒后全片均匀取帧，TMRoPE 使用实际 FPS |
+| 动态分辨率 | `min_pixels=100352,max_pixels=112896` | 单帧目标范围为 128–144 × 28²，宽高按 28 对齐 |
+| 整段视觉预算 | `total_pixels=19267584` | 每条视频传入 24,576 × 28²。按 128 帧和每两帧 144 个 token 估算，视觉部分约 9,216 个 token |
+| 音频 | `use_audio_in_video=True` | 保留完整音轨，帧数上限只控制视频采样密度 |
+| [生成](omnispeed_avutbench.yaml) | `max_new_tokens=32`，贪心，单 beam | 本地 MCQA 协议，温度 0、top-p 1、关闭采样 |
+| 输入预算 | **32,736** 个 token | 32,768 减去 32，含文本、音视频及特殊标记。长音轨仍可能超限，默认只告警 |
+
+命令行 `--model_args` 的五个视频参数逐项优先。直接调用和经 OmniSpeed 包装的 Qwen2.5-Omni 均适用。
+AV-Gemini 和 Qwen3-Omni 沿用各自默认值。Full 仅在处理 AV-Human 时自动应用这组设置。
 
 ## 为什么不包含 AVDiar / AVSM
 
@@ -54,17 +69,7 @@ python -m lmms_eval.tasks.omnispeed_avutbench.run \
 明确给音视频模型输入带音频的视频。入口检查 Omni 的 `video_kwargs.max_frames` 和
 `max_num_frames`，拒绝不超过 16 帧的截断。
 
-### Qwen2.5-Omni 视频参数
-
-专用入口在 AV-Human 上采用 [SEATS full_tokens 的抽帧配置](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/scripts/base/eval_qwen2_5_omni_zip.sh#L70-L96)
-和[单帧及整段像素配置](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/lmms-eval/lmms_eval/models/simple/qwen2_5_omni_zip.py#L60-L65)。
-目标为 2 fps，全片均匀抽取最多 **128 帧**。单帧 `min_pixels=100352`、`max_pixels=112896`，
-整段 `total_pixels=19267584`。这三个值分别为 128、144、24,576 乘以 28²。
-整段预算随视频消息传递，实际视觉长度受网格取整及处理器缩放影响。
-
-命令行 `--model_args` 显式设置的 `fps`、`max_num_frames`、`min_pixels`、`max_pixels`、`total_pixels` 逐项优先。
-该默认值适用于直接调用及经 OmniSpeed 包装的 Qwen2.5-Omni。Gemini 和 Qwen3-Omni 的默认参数保持原状，
-Full 中仅 AV-Human 部分采用上述设置。提示词、计分、实际 fps 透传和音频预处理均保持原有行为。
+### 音轨与子集处理
 
 2026-12-10 对 Pro6000x2 官方原始数据的逐视频音轨检查确认：`AV_Human` 的 **691/691** 个视频均带音频；
 `AV_Gemini_data.json` 的 1,964 个视频中，1,962 个带音频，以下两个有效视频没有音轨，共涉及 **10 题**：

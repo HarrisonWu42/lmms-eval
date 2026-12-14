@@ -5,6 +5,23 @@ pinned to revision `533d8a3749035f3f0448170cfe7fd220f523de82`.
 The main task uses the exact Paper Figure 7 / `model/__init__.py:131` prompt.
 Upstream `av_speakerbench` tasks remain separate.
 
+## Qwen2.5-Omni settings and reference
+
+The [task runner](run.py) follows [paper §4.1 and Table 5](https://arxiv.org/abs/2512.02231)
+for the **1 FPS** sampling rate. The paper leaves the Qwen frame cap and pixel
+budget unspecified. The main AV task inherits the following defaults from
+[qwen-omni-utils 0.0.9](https://pypi.org/project/qwen-omni-utils/0.0.9/)
+when `MODEL_SEQ_LEN=128000` and no media overrides are supplied.
+
+| Parameter | Local setting | How it applies |
+| --- | --- | --- |
+| Sampling | `fps=1`, `max_frames=768` | The runner sets 1 FPS. The utility caps the number of frames across the full clip and returns the actual FPS for TMRoPE. |
+| Dynamic resolution | `min_pixels=100352`, `max_pixels=602112` | Single-frame area targets with width and height aligned to 28 pixels. |
+| Video budget | `total_pixels=90316800` | The utility derives 115,200 × 28² for resizing. To change this target, pass `total_pixels` explicitly. Version 0.0.9 ignores `VIDEO_MAX_PIXELS` on this path. |
+| Audio | `use_audio_in_video=True` | Retain the embedded track for the main task. The audio-only variant skips video sampling. |
+| [Generation](omnispeed_av_speakerbench.yaml) | Greedy, `max_new_tokens=1024` | The local limit follows the upstream Qwen3 example and applies to Qwen2.5 here too. |
+| Input budget | **31,744 tokens** | Reserve 1,024 of 32,768 for generation. Text, media and special tokens share the remainder. By default, overflow triggers a warning without automatic trimming. |
+
 ## Local data
 
 Extract the official [dataset release](https://huggingface.co/datasets/plnguyen2908/AV-SpeakerBench)

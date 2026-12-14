@@ -557,11 +557,12 @@ def test_official_prompt_and_answer_oracle(official, doc):
 def test_official_generation_and_seed_oracle(official):
     calls = []
     core = SimpleNamespace(device="cpu", dtype=torch.bfloat16, generate=lambda **kwargs: calls.append(kwargs) or ("text", "audio"))
-    for generate in [model.generate_model_response, official["generate_model_response"]]:
-        inputs = Inputs()
-        assert generate(core, inputs, True) == ("text", "audio")
-        # Never cast the entire BatchFeature, which also contains FP32 timing.
-    assert not inputs.moves
+    local_inputs, official_inputs = Inputs(), Inputs()
+    assert model.generate_model_response(core, local_inputs, True) == ("text", "audio")
+    assert official["generate_model_response"](core, official_inputs, True) == ("text", "audio")
+    # The local adapter moves tensors individually to preserve FP32 timing.
+    assert not local_inputs.moves
+    assert official_inputs.moves == [core.device, core.dtype]
     assert calls[0]["input_ids"].device.type == "cpu" and calls[0]["input_ids"].dtype == torch.long
     assert calls[0].keys() == calls[1].keys()
     for key in calls[0]:

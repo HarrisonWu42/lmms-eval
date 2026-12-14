@@ -5,6 +5,27 @@
 [VLMEvalKit WorldSense](https://github.com/open-compass/VLMEvalKit/blob/main/vlmeval/dataset/worldsense.py)
 及论文 Sec. 4.1 / Appendix C；原始标注按插入顺序展开，视频域与任务域分别保留。
 
+## Qwen2.5-Omni 参数与依据
+
+[WorldSense](https://github.com/JaaackHongggg/WorldSense#-evaluation-pipeline) 推荐使用 VLMEvalKit。
+本页原生音视频命令显式传入 [Qwen2.5-Omni-7B-ForVideo 的像素配置](https://github.com/open-compass/VLMEvalKit/blob/main/vlmeval/config.py#L2048-L2056)，
+并固定抽帧参数。下表对比该命令和省略视频参数时的行为。
+
+| 参数 | 下方复现命令 | 省略视频参数时（`qwen-omni-utils==0.0.9`） |
+| --- | --- | --- |
+| 抽帧 | `fps=2,max_num_frames=768` | 目标 2 FPS，最多 768 帧 |
+| 动态分辨率 | `min_pixels=100352,max_pixels=602112` | 同左，宽高均按 28 对齐 |
+| 每段视频的 `total_pixels` | **19,267,584**（24,576 × 28²） | **90,316,800**（115,200 × 28²，默认 `MODEL_SEQ_LEN=128000`） |
+| 音视频 | `use_audio_in_video=True`，完整音轨，无字幕 | 同左 |
+| [生成](omnispeed_vlmevalkit_worldsense.yaml) | 贪心，`max_new_tokens=32` | 同左 |
+
+[任务入口](run.py) 将 `max_num_frames` 映射为视频消息的 `max_frames`，仅传递调用方指定的预算。
+0.0.9 的普通视频路径不读取 `VIDEO_MAX_PIXELS`，因此复现命令直接传 `total_pixels=19267584`。
+超过约 384 秒后仍在全片均匀采样，TMRoPE 使用实际 FPS。
+最小面积保护和网格取整可能使视觉部分超过 24,576 个 token。
+Qwen2.5-Omni 的 32,768 上下文预留 32 个生成 token 后，输入预算为 **32,736**，含文本、音视频和特殊标记。
+默认超限时告警，未自动裁剪到该预算。
+
 ## 默认原生音视频与可选 32 帧模式
 
 默认 `media_mode: video` 将消息排列为 `[SYSTEM_PROMPT, video, post_prompt]`。
@@ -19,9 +40,7 @@
 消息排列为 `[SYSTEM_PROMPT, images..., audio, post_prompt]`，不生成 WAV/JPG 侧写文件。
 该模式使用独立音频和图像，**不具备原生视频的音视频 TMRoPE 时间对齐**，应单独报告，不能混同论文分数。
 
-runner 清除 ChatMixin 隐含的 16 帧、384×384 视频上限和 512×512 图像上限。
-仅显式 `fps`、`max_num_frames`、`max_pixels`、`min_pixels` 覆盖 Qwen 官方预处理默认值；
-传入帧数或像素预算后应随结果报告配置。禁止自定义视频加载器，要求 `batch_size=1`。
+原生视频使用 Qwen 加载器，要求 `batch_size=1`。请随结果记录媒体模式、帧数及像素预算。
 
 ## 数据与运行
 
@@ -42,15 +61,14 @@ HF `text` loader 用 `sample_by: document` 读取完整嵌套 JSON，无需转�
 export OMNISPEED_DATA_ROOT=/path/to/lmms_eval_datasets
 python -m lmms_eval.tasks.omnispeed_vlmevalkit_worldsense.run \
   --model qwen2_5_omni \
-  --model_args pretrained=Qwen/Qwen2.5-Omni-7B,use_audio_in_video=True \
+  --model_args pretrained=Qwen/Qwen2.5-Omni-7B,use_audio_in_video=True,fps=2,max_num_frames=768,min_pixels=100352,max_pixels=602112,total_pixels=19267584 \
   --tasks Omnispeed-VLMEvalKit-WorldSense --batch_size 1 \
   --log_samples --output_path ./outputs/worldsense
 ```
 
-先用 `--limit 2` 检查实际模型。可替换为 `--model qwen3_omni` 与相应权重；
-runner 也兼容两个 Qwen 名称的 `_chat` 别名。`omnispeed` / `omnispeed_vlm` 透传原注册器，
-例如 `--model omnispeed --model_args base_model=qwen2_5_omni,pretrained=Qwen/Qwen2.5-Omni-7B,use_audio_in_video=True`，
-其内部 Qwen 模型仍使用任务 runner。注册器补丁仅在该 CLI 调用期间生效。
+可先加 `--limit 2`。切换到 `--model omnispeed` 或 `omnispeed_vlm` 时，在上述 `--model_args` 开头加
+`base_model=qwen2_5_omni,`，保留全部五个视频参数。内部 Qwen 模型仍使用任务入口。
+入口也支持 `qwen3_omni` 和两种 Qwen 名称的 `_chat` 别名。Qwen3 使用不同的空间网格，请单独设置像素预算。
 
 32 帧独立音频运行时，把模型参数改为：
 

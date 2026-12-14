@@ -5,6 +5,21 @@ v2 按用户要求采用官方答案解析和逐题推理失败计错策略，�
 原 `video_holmes` task 保持上游实现；本目录 `run.py` 提供异常边界和音频／帧数策略，
 实际推理依赖套件中已对齐的共享模型适配器及运行脚本。
 
+## Qwen2.5-Omni 参数与依据
+
+[论文 Table 2](https://arxiv.org/html/2505.21374v1) 的 Qwen2.5-Omni-7B 使用 **32 帧**。
+[本地入口](run.py) 默认开启音频，采用 [qwen-omni-utils 0.0.9](https://pypi.org/project/qwen-omni-utils/0.0.9/) 的原生视频采样。
+两种设置应分开报告。下表假设 `MODEL_SEQ_LEN=128000`，且无额外媒体参数覆盖。
+
+| 参数 | 本地 Omni 音视频设置 | 对照与影响 |
+| --- | --- | --- |
+| 抽帧 | `fps=2,max_num_frames=768` | 目标 2 FPS，最多 768 帧。5 分钟视频约取 600 帧，与论文的 32 帧差异明显 |
+| 动态分辨率 | `min_pixels=100352,max_pixels=602112` | 宽高按 28 对齐。论文附录的 256 × 28² 出现在 QwenVL 段落，本任务未将其设为 Omni 上限 |
+| 整段视觉预算 | `total_pixels=90316800` | 工具默认 115,200 × 28²，用于调整分辨率，实际 token 数随采样帧数与画幅变化 |
+| 音频 | `use_audio_in_video=True` | 保留完整音轨，TMRoPE 使用实际采样 FPS。纯视觉消融另行报告 |
+| [生成](omnispeed_video_holmes.yaml) | `max_new_tokens=1024,do_sample=True` | 温度 0.1，top-p 0.001，top-k 0 |
+| 输入预算 | **31,744** 个 token | 32,768 减去 1,024，含文本、音视频及特殊标记。默认超限告警，不自动裁剪 |
+
 ## 官方对照与边界
 
 来源：[TencentARC/Video-Holmes evaluate.py](https://github.com/TencentARC/Video-Holmes/blob/a360ad6362fb636833d9b8119a19df33ca1b4410/evaluate.py)，
@@ -91,13 +106,13 @@ export VIDEO_HOLMES_VIDEO_DIR=/path/to/writable/Video-Holmes/videos_cropped
 HF 的 JSON/Dataset 缓存由现有框架配置管理。
 依赖现有 lmms-eval 环境的 `datasets` 和 `loguru`；测试还需要 pytest、OpenCV 和 FFmpeg。
 
-在 lmms-eval 根目录，数据准备好后运行：
+在 lmms-eval 根目录运行 Qwen2.5-Omni 音视频主榜。命令显式列出目标 FPS 和最大帧数，像素参数使用上表默认值。
 
 ```bash
 export OMNISPEED_DATA_ROOT=/path/to/lmms_eval_datasets
 python -m lmms_eval.tasks.omnispeed_video_holmes.run \
-  --model qwen2_5_vl \
-  --model_args pretrained=Qwen/Qwen2.5-VL-7B-Instruct,fps=2 \
+  --model qwen2_5_omni \
+  --model_args pretrained=Qwen/Qwen2.5-Omni-7B,use_audio_in_video=True,fps=2,max_num_frames=768 \
   --tasks Omnispeed-VideoHolmes \
   --batch_size 1 \
   --log_samples \
@@ -105,13 +120,12 @@ python -m lmms_eval.tasks.omnispeed_video_holmes.run \
 ```
 
 先加 `--limit 2` 验证实际模型推理。记录模型、库版本、帧采样、分辨率及种子，便于比较。
-上述 `fps=2` 是明确指定的运行设置；实际帧数和像素限制仍由该 wrapper/视觉工具决定。
-官方 Qwen2.5-VL 分支使用视觉输入；OmniSpeed 主榜评估 Qwen2.5-Omni 时应改为
-`--model qwen2_5_omni`，并使用 `--model_args pretrained=/path/to/Qwen2.5-Omni-7B,use_audio_in_video=True`。
+若评估 Qwen2.5-VL 纯视觉分支，改用 `--model qwen2_5_vl` 和
+`--model_args pretrained=Qwen/Qwen2.5-VL-7B-Instruct,fps=2`。
 [论文 Table 5(b)](https://arxiv.org/abs/2505.21374) 中启用音频使 Qwen2.5-Omni-7B 总分从
 16.4% 提升至 24.4%，即 **+8.0 pts**。运行入口将 None／未指定的音频策略设为 True；
-显式 False 或数值 0 默认报错。只有复现 Table 2 的视觉消融时，才设置
-`ALLOW_VISUAL_ONLY=1` 并传入 `use_audio_in_video=False`，结果应单独标注。
+显式 False 或数值 0 默认报错。Omni 纯视觉消融需要设置 `ALLOW_VISUAL_ONLY=1` 并传入
+`use_audio_in_video=False`。关闭音频不会改变采样帧数，若对照 Table 2 还需单独核对 32 帧设置。
 共享模型适配器负责实际音视频解码及采样参数执行，需使用已对齐的后端版本。
 
 逐题日志保留题目 ID、视频 ID、类别、标准答案、解析答案、得分、无效标记及 `has_answer_tag`。

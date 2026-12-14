@@ -24,7 +24,7 @@ pinned by your OmniSpeed checkout.
 
 ### Omni 8-Benchmark Audio-Video Suite
 
-All 8 omnimodal offline benchmarks use independent `Omnispeed-*` task definitions and scoped `run.py` entrypoints (upstream `worldsense/`, `videomme/`, `av_speakerbench/`, and `video_holmes/` remain untouched), supporting `qwen2_5_omni`, `qwen3_omni`, and `--model omnispeed` with identical protocols, TMRoPE scalar `fps` forwarding, audio/frame-cap guards, and video-level `cluster_key` clustered standard errors.
+Each offline audio-video benchmark has an independent `Omnispeed-*` task and a scoped `run.py` entrypoint. Use the runner in the table to apply the task's media, generation and scoring rules. The upstream tasks remain available separately.
 
 | # | Omni benchmark | Task(s) | Scoped runner (`python -m ...`) | Scale (default) | Guide & protocol |
 | :---: | --- | --- | --- | --- | --- |
@@ -37,14 +37,31 @@ All 8 omnimodal offline benchmarks use independent `Omnispeed-*` task definition
 | 7 | OmniVideoBench | `Omnispeed-OmniVideoBench` | `lmms_eval.tasks.omnispeed_omnivideobench.run` | 628 videos / 1,000 QAs | [Task guide](lmms_eval/tasks/omnispeed_omnivideobench/README.md) |
 | 8 | LVOmniBench | `Omnispeed-LVOmniBench` | `lmms_eval.tasks.omnispeed_lvomnibench.run` | 275 videos / 1,014 QAs | [Task guide](lmms_eval/tasks/omnispeed_lvomnibench/README.md) |
 
-The task guides describe protocol differences from the upstream benchmarks.
-For Qwen2.5-Omni, the AV-Human and Video-MME runners use the
-[SEATS video settings](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/scripts/base/eval_qwen2_5_omni_zip.sh#L70-L96)
-at 2 fps with up to 128 and 768 frames, respectively. Both pass
-`min_pixels=100352,max_pixels=112896,total_pixels=19267584` per video.
-Local prompts, decoding and scoring are unchanged.
-Scores from different protocols or dataset versions are not interchangeable.
-Check each guide for the required data layout and data availability.
+#### Qwen2.5-Omni reference settings
+
+These are the uncompressed audio-video runs in the task guides. FPS is the target sampling rate.
+The frame cap applies across the full clip. The processor uses the actual sampled FPS for timing.
+Each guide links to the paper or implementation and lists the exact pixel arguments.
+
+| Benchmark | Paper or implementation | Local settings (target FPS / frame cap / max new tokens) | Comparison |
+| --- | --- | --- | --- |
+| WorldSense | VLMEvalKit 7B ForVideo, 24,576 × 28² total pixels | 2 / 768 / 32 | The [example](lmms_eval/tasks/omnispeed_vlmevalkit_worldsense/README.md) passes `total_pixels=19267584` explicitly. Omitting it gives a larger default. |
+| Video-MME | SEATS `full_tokens`, 144 × 28² per-frame ceiling | 2 / 768 / **16** | Matches the SEATS video settings and [generation limit](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/lmms-eval/lmms_eval/tasks/videomme/videomme.yaml#L14-L19). Local scoring is retained. |
+| Daily-Omni | Authors' Transformers `all` mode | 2 / 768 / 10 | Same sampling defaults and separate WAV. |
+| AV-SpeakerBench | Paper §4.1, 1 FPS | 1 / 768 / 1,024 | Matches the paper's rate. The utility supplies the cap. |
+| AVUTBench (AV-Human) | SEATS `full_tokens`, 128 frames | 2 / 128 / 32 | Matches SEATS video settings for AV-Human only. |
+| Video-Holmes | Paper Table 2, 32 frames | 2 / 768 / 1,024 | Different sampling protocol. A five-minute clip yields about 600 frames locally. |
+| OmniVideoBench | Authors' bundled reader, 2 FPS up to 120 frames | 2 / 120 / 1,024 | Matches the active sampling path. |
+| LVOmniBench | Paper §4.1, 768 frames | 2 / 768 / 100 | Matches the long-video frame count. Full audio alone can exceed the context window. |
+
+With [qwen-omni-utils 0.0.9](https://pypi.org/project/qwen-omni-utils/0.0.9/) and the default `MODEL_SEQ_LEN=128000`,
+the native video path derives a resize target of 115,200 × 28² pixels per clip.
+Video-MME and AV-Human pass `min_pixels=100352,max_pixels=112896,total_pixels=19267584` per clip.
+OmniVideoBench uses its own reader. Pixel budgets guide dynamic resizing, and minimum area and grid rounding can raise the actual token count.
+For [3B](https://huggingface.co/Qwen/Qwen2.5-Omni-3B/blob/main/config.json) and [7B](https://huggingface.co/Qwen/Qwen2.5-Omni-7B/blob/main/config.json),
+budget 32,768 tokens for text, audio, video, special tokens and generation combined.
+The default context check warns on overflow and leaves the input intact.
+
 For download, audio extraction, and directory setup, see the
 [audio data preparation guide](docs/omnispeed_audio_data.zh.md) (Chinese).
 
@@ -63,7 +80,8 @@ The adapter isolates audio requests on other or unknown backends. This guard
 does not prevent batching silent video, images or text. Each video keeps its sampled FPS, including multiple videos
 in one conversation. Audio is not truncated unless `max_audio_seconds` is set.
 The default `context_policy=warn` reports expanded prompt plus generation budget
-overflow. Use `context_policy=error` for a strict check before generation. Task-specific single-item requirements
+overflow. The shared Qwen adapters accept `context_policy=error` for a strict check before generation.
+Daily-Omni, OmniVideoBench and LVOmniBench use their own generation paths with warnings. Task-specific single-item requirements
 remain in force for WorldSense, Video-MME, Daily-Omni, OmniVideoBench and
 LVOmniBench.
 

@@ -4,6 +4,22 @@ This replaces the former `dailyomni` task. It adapts the author's **Qwen2.5-Omni
 Transformers, `input_mode=all`** evaluation to lmms-eval. The reference is
 [`testmodel.py` at c60a4a1](https://github.com/Lliar-liar/Daily-Omni/blob/c60a4a1fb0ddb04accf2a6373b8f9492c1eb5314/test_model/Qwen2.5-Omni/testmodel.py).
 
+## Qwen2.5-Omni settings and reference
+
+The [local runner](run.py) follows the author's Transformers branch. The 1 FPS,
+192-frame option in the reference applies to its long-video vLLM path only.
+The values below assume [qwen-omni-utils 0.0.9](https://pypi.org/project/qwen-omni-utils/0.0.9/)
+with the default `MODEL_SEQ_LEN=128000`. Leave video overrides out of `--model_args`.
+
+| Parameter | Local setting | How it applies |
+| --- | --- | --- |
+| Sampling | `fps=2`, `max_frames=768` | Utility defaults. A 30 s clip yields about 60 frames, a 60 s clip about 120. The processor receives the sampled FPS. |
+| Dynamic resolution | `min_pixels=100352`, `max_pixels=602112` | Each dimension is aligned to 28 pixels, preserving aspect ratio as closely as possible. |
+| Video budget | `total_pixels=90316800` | The utility derives 115,200 × 28² for resizing. Actual token counts depend on frame count and resolution. |
+| Audio | `use_audio_in_video=False` | Load the full, separate WAV once alongside the MP4, matching the official `all` mode. |
+| [Generation](omnispeed_daily_omni.yaml) | Greedy, `max_new_tokens=10` | The runner also sets `thinker_max_new_tokens=10`. |
+| Input budget | **32,758 tokens** | Reserve 10 of 32,768 for generation. Text, media and special tokens share the remainder. The runner warns on overflow without trimming the prompt. |
+
 ## Data and execution
 
 Use the official `qa.json` and extracted `Videos/` from

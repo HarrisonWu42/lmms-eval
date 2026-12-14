@@ -2,7 +2,32 @@
 
 Task-local Qwen2.5-Omni and Qwen3-Omni evaluation follows
 [KD-TAO/LVOmniBench at 68d5e3d](https://github.com/KD-TAO/LVOmniBench/tree/68d5e3db2f9762b29f90c585fb59fd27f6607a68).
-The prepared official dataset is read locally:
+
+## Qwen2.5-Omni settings and reference
+
+[Section 4.1 of the paper](https://arxiv.org/pdf/2603.19217#page=9) specifies
+**768 input frames** for Qwen Omni. The [task adapter](model.py) uses the
+[qwen-omni-utils 0.0.9](https://pypi.org/project/qwen-omni-utils/0.0.9/) default
+cap of 768. Pixel targets below assume `MODEL_SEQ_LEN=128000`. The paper specifies
+the frame count and leaves the pixel budget to preprocessing.
+
+| Parameter | Local setting | How it applies |
+| --- | --- | --- |
+| Sampling | `fps=2`, `max_frames=768` | Sample uniformly across the full video. A 30-minute video gives 768 / 1,800 ≈ 0.427 FPS and 4.6875 seconds per temporal grid for TMRoPE. |
+| Dynamic resolution | `min_pixels=100352`, `max_pixels=602112` | Width and height are aligned to 28 pixels. The per-frame target decreases for long sequences. |
+| Video budget | `total_pixels=90316800` | At 768 frames, the utility targets up to 115,200 / 384 = 300 visual tokens per two-frame grid before rounding. |
+| Audio | `use_audio_in_video=True` when a track exists | Retain the entire track. The frame cap does not shorten the audio. |
+| [Generation](omnispeed_lvomnibench.yaml) | Greedy, `thinker_max_new_tokens=100` | Text only, talker disabled. |
+| Thinker input budget | **32,668 tokens** | Reserve 100 of 32,768 for generation. Text, media and special tokens share the remainder. By default, overflow triggers a warning without trimming. |
+
+**Long-context risk is high even at the paper's frame count.** At about 25 audio
+tokens per second, a 30-minute track alone needs roughly 45,000 tokens.
+Report `evaluated_count` and `excluded_count` alongside accuracy, including any
+runs with reduced sampling or compression.
+
+## Data and execution
+
+The prepared official dataset is read locally.
 
 ```text
 ${OMNISPEED_DATA_ROOT}/LVOmniBench/

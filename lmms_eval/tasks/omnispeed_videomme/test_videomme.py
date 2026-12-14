@@ -362,7 +362,7 @@ def test_task_registration_parquet_loading_and_real_requests(doc, av_clip, tmp_p
     assert config["cluster_key"] == "videoID" and config["reasoning_tags"] == "none"
     assert config["metadata"]["runner"] == run.__name__ and config["metadata"]["requires_audio"] is True
     assert config["generation_kwargs"] == {
-        "max_new_tokens": 32, "temperature": 0, "top_p": 1.0, "num_beams": 1, "do_sample": False,
+        "max_new_tokens": 16, "temperature": 0, "top_p": 1.0, "num_beams": 1, "do_sample": False,
     }
     task = ConfigurableMessagesTask(config=copy.deepcopy(config))
     docs = task.test_docs()
@@ -375,6 +375,7 @@ def test_task_registration_parquet_loading_and_real_requests(doc, av_clip, tmp_p
     requests = [task.construct_requests(doc_id=i, ctx=task.doc_to_text(row), metadata={
         "task": utils.TASK_NAME, "doc_id": i, "repeats": 1, "split": "test",
     }) for i, row in enumerate(docs)]
+    assert all(req.args[2]["max_new_tokens"] == 16 for req in requests)
     assert model.generate_until(requests) == ["B"] * 3
     for row in docs:
         assert set(task.process_results(row, ["B"])) == {"accuracy", row["duration"], "invalid_response_rate"}

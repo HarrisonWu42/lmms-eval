@@ -4,6 +4,24 @@
 提示词采用 [官方 Video-MME](https://github.com/BradyFU/Video-MME) 的无字幕模板，
 最后一行固定为 `The best answer is:`，不会读取 `.srt` 或注入字幕字段。
 
+## Qwen2.5-Omni 参数与依据
+
+Video-MME 原论文未给出 Qwen2.5-Omni 的视频参数。[本地入口](run.py) 默认采用
+[SEATS full_tokens 的抽帧脚本](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/scripts/base/eval_qwen2_5_omni_zip.sh#L64-L96)和[像素配置](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/lmms-eval/lmms_eval/models/simple/qwen2_5_omni_zip.py#L55-L59)。
+[本地 YAML](omnispeed_videomme.yaml) 的生成上限也与 [SEATS Video-MME YAML](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/lmms-eval/lmms_eval/tasks/videomme/videomme.yaml#L14-L19) 一致。
+
+| 参数 | 当前设置 | 对照与影响 |
+| --- | --- | --- |
+| 抽帧 | `fps=2,max_num_frames=768` | 与 SEATS 一致。超过约 384 秒后全片均匀取帧，TMRoPE 使用实际 FPS |
+| 动态分辨率 | `min_pixels=100352,max_pixels=112896` | 每帧 128–144 × 28² 的目标范围，宽高按 28 对齐 |
+| 整段视觉预算 | `total_pixels=19267584` | 每条视频显式传入 24,576 × 28²，最小面积保护和取整可能使视觉 token 超过 24,576 |
+| 音频 | `use_audio_in_video=True` | 保留完整音轨，无字幕。默认动态填充，超过 300 秒仍继续处理 |
+| 生成 | 贪心，**`max_new_tokens=16`** | 上限与 SEATS 一致，沿用本地提示词和计分规则 |
+| 输入预算 | **32,752** 个 token | 32,768 减去 16，含文本、音视频及特殊标记。默认超限告警，不自动截断 |
+
+[共享适配器](../../models/simple/qwen2_5_omni.py) 将生成上限同步到 `thinker_max_new_tokens`。
+即使限制了视频帧数，30 分钟音频仍约占 45,000 个 token。建议分别报告各时长的无效回答率。
+
 ## 数据与运行
 
 ```text
@@ -22,7 +40,7 @@ ${OMNISPEED_DATA_ROOT}/Video-MME/
 export OMNISPEED_DATA_ROOT=/path/to/lmms_eval_datasets
 python -m lmms_eval.tasks.omnispeed_videomme.run \
   --model qwen2_5_omni \
-  --model_args pretrained=Qwen/Qwen2.5-Omni-7B,use_audio_in_video=True \
+  --model_args pretrained=Qwen/Qwen2.5-Omni-7B,use_audio_in_video=True,fps=2,max_num_frames=768,min_pixels=100352,max_pixels=112896,total_pixels=19267584 \
   --tasks Omnispeed-VideoMME --batch_size 1 \
   --log_samples --output_path ./outputs/videomme
 ```
@@ -37,23 +55,12 @@ runner 强制 `use_audio_in_video=True`，拒绝显式 False/0/no 和 `use_custo
 缺音轨会记录明确错误并将该题记为 `""`，不会静默关闭音频。
 Qwen 原生路径保留音视频 TMRoPE；不继承 ChatMixin 的 16 帧、384×384 或 512×512 限制。
 
-### Qwen2.5-Omni 视频参数
-
-专用入口采用 [SEATS full_tokens 的抽帧配置](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/scripts/base/eval_qwen2_5_omni_zip.sh#L70-L96)
-和[单帧及整段像素配置](https://github.com/xxayt/SEATS/blob/1e881a937ab2ca3eeed5b01caeef24b4db84d4d8/lmms-eval/lmms_eval/models/simple/qwen2_5_omni_zip.py#L60-L65)。
-目标为 2 fps，全片均匀抽取最多 **768 帧**。单帧 `min_pixels=100352`、`max_pixels=112896`，
-整段 `total_pixels=19267584`。这三个值分别为 128、144、24,576 乘以 28²。
-命令行 `--model_args` 显式设置的 `fps`、`max_num_frames`、`min_pixels`、`max_pixels`、`total_pixels` 逐项优先。
-Qwen3-Omni 沿用原有设置。
-
-整段预算随视频消息传递。受最小面积保护、取整和二次缩放影响，长片的实际视觉长度仍可能超过 24,576 个 token。
-适配器透传实际采样帧率。按 Qwen2.5-Omni-7B 公开配置和 Transformers 4.57.3 的默认行为，超过 300 秒的音轨只保留开头 300 秒。
-本地继续使用 32 个新 token 的生成上限，SEATS 的 Video-MME YAML 声明为 16。
+命令为便于记录显式列出五个视频参数。省略它们时 Qwen2.5-Omni 专用入口会补齐同样的值。
+显式传入的值逐项优先。Qwen3-Omni 不自动采用这组视频参数，切换模型时请移除这些 Qwen2.5 参数。
 
 ## 计分与协议差异
 
-固定贪心参数：`max_new_tokens=32, temperature=0, top_p=1.0, num_beams=1, do_sample=False`。
-相较原来的 16 token 上限，32 token 减少重复选项被截断的情况。
+默认使用 `temperature=0, top_p=1.0, num_beams=1, do_sample=False`。
 解析接受唯一字母、boxed/Markdown、answer 标签、明确答案标记、带标签解释和完整选项文本；
 截断选项前缀至少 12 字符且只能匹配该选项。普通单词中的 A–D、多选与未闭合思考标签均不计为答案。
 `reasoning_tags: "none"` 保证解析器看到原始回复，不使用外部 LLM judge。
