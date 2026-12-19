@@ -2,9 +2,8 @@
 
 First-principles contract aligned with `transformers == 4.57.3` and `qwen_omni_utils`:
 1. Never silently truncate audio: pass a fresh call-site `audio_kwargs={"truncation": False, ...}`.
-   For Qwen2.5-Omni (`padding="max_length"`), dynamically set `max_length` rounded up to a hop
-   multiple >= `max_audio_len + n_fft // 2` (and >= `n_fft`), matching 300s zero-pad Mel values
-   to 0.0 max_diff while supporting arbitrary >300s multi-audio batches without 300s STFT waste.
+   For Qwen2.5-Omni, keep short clips compact and match the platform's STFT right boundary
+   for standalone audio at and beyond the extractor's native window.
 2. Preserve real sampled video FPS and `float32` `video_second_per_grid`:
    - Single video / uniform FPS: pass scalar `fps` natively to HF processor.
    - Multi-video heterogeneous FPS + `use_audio_in_video=False`: pass scalar `fps`, write exact
@@ -333,11 +332,16 @@ def _resolve_temporal_patch_size(processor: Any) -> int:
     return 2
 
 
-def compute_dynamic_audio_max_length(max_audio_len: int, feature_extractor: Any) -> int:
-    """Compute hop-aligned `max_length >= max_audio_len + n_fft//2` (and `>= n_fft`) for bit-exact STFT parity."""
+def compute_dynamic_audio_max_length(max_audio_len: int, feature_extractor: Any, *, audio_only: bool = True) -> int:
+    """Align to a hop without padding standalone audio past the platform's STFT boundary."""
     n_fft = int(getattr(feature_extractor, "n_fft", 400) or 400)
     hop = int(getattr(feature_extractor, "hop_length", 160) or 160)
-    target = max(int(max_audio_len) + n_fft // 2, n_fft)
+    max_audio_len = int(max_audio_len)
+    target = max(max_audio_len + n_fft // 2, n_fft)
+    native = int(getattr(feature_extractor, "n_samples", 0) or 0)
+    if audio_only and n_fft <= native < target:
+        # Extra zeros here would replace the reflected samples in the last valid STFT frame.
+        target = max(native, max_audio_len)
     return ((target + hop - 1) // hop) * hop
 
 
@@ -411,7 +415,9 @@ def _guard_and_cap_audios(
     return _fix_one(audios)
 
 
-def build_omni_audio_kwargs(audios: Any, processor: Any, *, is_qwen25: Optional[bool] = None) -> dict[str, Any]:
+def build_omni_audio_kwargs(
+    audios: Any, processor: Any, *, is_qwen25: Optional[bool] = None, audio_only: bool = True
+) -> dict[str, Any]:
     """Build a fresh call-site `audio_kwargs` dict with `truncation=False` and dynamic Qwen2.5 `max_length`."""
     audio_kwargs: dict[str, Any] = {"truncation": False}
     if audios is None:
@@ -428,7 +434,7 @@ def build_omni_audio_kwargs(audios: Any, processor: Any, *, is_qwen25: Optional[
             max_len = len(audios) if hasattr(audios, "__len__") else 0
         if max_len > 0:
             fe = getattr(processor, "feature_extractor", None)
-            audio_kwargs["max_length"] = compute_dynamic_audio_max_length(max_len, fe)
+            audio_kwargs["max_length"] = compute_dynamic_audio_max_length(max_len, fe, audio_only=audio_only)
     return audio_kwargs
 
 
@@ -593,7 +599,9 @@ def call_omni_processor(
         max_audio_seconds=max_audio_seconds,
         logger=logger,
     )
-    audio_kwargs = build_omni_audio_kwargs(audios, processor, is_qwen25=(not is_qwen3))
+    audio_kwargs = build_omni_audio_kwargs(
+        audios, processor, is_qwen25=not is_qwen3, audio_only=images is None and videos is None
+    )
     raw_fps_seq = list(video_fps_list) if video_fps_list is not None else []
     fps_vals: list[float] = []
     if raw_fps_seq:
